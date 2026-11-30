@@ -1,0 +1,9 @@
+# Runs the Python AI service and its databases (ai-service/docker-compose.yml).
+#
+#   docker compose up -d --build
+#
+# The AI service can still be run on its own from ai-service/ (same project name and volumes).
+name: personal-ai-companion
+
+include:
+  - ai-service/docker-compose.yml
