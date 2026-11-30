@@ -45,6 +45,10 @@ services:
       # Inside the compose network the app reaches services by name.
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-companion}
       REDIS_URL: redis://redis:6379/0
+      # The Node backend runs on the host in development (npm run start:dev).
+      COMMERCE_API_URL: ${DOCKER_COMMERCE_API_URL:-http://host.docker.internal:4000/internal}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:

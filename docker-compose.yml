@@ -1,9 +1,33 @@
-# Runs the Python AI service and its databases (ai-service/docker-compose.yml).
+# Local infrastructure for the whole app.
 #
-#   docker compose up -d --build
+#   docker compose up -d            → AI service (Python) + its Postgres/Redis, backend Postgres
 #
-# The AI service can still be run on its own from ai-service/ (same project name and volumes).
+# The Node backend (backend/) and Next.js frontend (frontend/) run with npm:
+#   cd backend && npm run start:dev      (http://localhost:4000)
+#   cd frontend && npm run dev           (http://localhost:3000)
 name: personal-ai-companion
 
 include:
   - ai-service/docker-compose.yml
+
+services:
+  # The Node backend's own database (stores, orders, tickets...). The AI service keeps
+  # its data in the `db` service; the two are linked by ids only.
+  backend-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: support
+    ports:
+      - "127.0.0.1:${BACKEND_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - backend-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d support"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  backend-pgdata:
