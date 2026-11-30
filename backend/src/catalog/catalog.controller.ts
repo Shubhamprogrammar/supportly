@@ -215,7 +215,12 @@ export class CatalogController {
     const memories = await this.ai
       .memories({ storeId: store.id, customerId: customer.id, verified: customer.emailVerifiedAt !== null })
       .catch(() => null);
-    return { customer: customerView(customer), orders: orderRows.map((o) => orderView(o)), memories };
+    const returns = await this.catalog.returnsForOrders(orderRows.map((o) => o.id));
+    return {
+      customer: customerView(customer),
+      orders: orderRows.map((o) => orderView(o, returns.filter((r) => r.orderId === o.id))),
+      memories,
+    };
   }
 
   @Delete('customers/:id/memories/:memoryId')

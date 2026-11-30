@@ -50,14 +50,14 @@ client                                     server
 
 | `type` | Fields | Notes |
 |---|---|---|
-| `session.start` | `token?`, `input_format` (`webm`\|`ogg`\|`mp4`\|`wav`\|`mp3`\|`flac`\|`pcm16`, default `webm`), `sample_rate` (pcm16 only, default 24000), `output_format` (`mp3`\|`opus`\|`aac`\|`pcm`, default `mp3`), `voice?`, `speed?`, `text_only` (default false) | **Must be the first message.** Authentication: an `Authorization: Bearer` header (native clients) or `token` here (browsers). Tokens are never accepted in the URL. |
+| `session.start` | `token?`, `input_format` (`webm`\|`ogg`\|`mp4`\|`wav`\|`mp3`\|`flac`\|`pcm16`, default `webm`), `sample_rate` (pcm16 only, default 24000), `output_format` (`mp3`\|`opus`\|`aac`\|`pcm`, default `mp3`), `voice?`, `speed?`, `text_only` (default false) | **Must be the first message.** Authentication happens before it, on the handshake: the backend sends `X-Internal-Key`, `X-Store-Id` and `X-Customer-Id` (browsers connect to the backend's voice proxy, never here). `token` is ignored. |
 | `speech.start` | | Begins an utterance. If a reply is in progress, it is **interrupted**. Audio frames sent without a prior `speech.start` start one implicitly. |
 | *(binary)* | audio bytes | Chunks of the current utterance. For container formats, send the chunks of **one** recording per utterance (e.g. MediaRecorder output). `pcm16` is raw 16-bit little-endian mono. |
 | `speech.end` | | Ends the utterance and starts the turn. |
 | `text.message` | `text` | A typed message in the same session (interrupts a reply in progress). Replies stay voice-style unless `text_only`. |
 | `response.cancel` | | Stop the current reply. |
 | `confirmation.respond` | `confirmation_id`, `decision` (`approve`\|`reject`) | Decide on an action awaiting confirmation (see `tool.completed`). |
-| `auth.refresh` | `token` | A fresh access token for the **same user** (get one from `POST /auth/refresh`). Send it before the current token expires to keep a long session open. Answered with `auth.refreshed`, or a non-fatal `error` with code `unauthenticated`. |
+| `auth.refresh` | `token` | Kept for older clients and acknowledged with `auth.refreshed` (`expires_at: null`). Sessions authenticate once, on the handshake, and last up to `WS_MAX_SESSION_MINUTES`. |
 | `ping` | | Answered with `pong`. |
 | `session.end` | | Close the session cleanly. |
 
@@ -95,21 +95,13 @@ sentence, concatenated), so feed them to a streaming decoder (e.g. MediaSource).
 without audio), `ai_unavailable`, and `unauthenticated` (a rejected `auth.refresh`).
 `frame_too_large` applies to both audio and text frames.
 
-## Token lifetime
+## Authentication
 
-The access token is checked at `session.start`, and stays in force for the whole session:
-
-- **Expiry:** when the token expires, the server sends `session.closed` with reason
-  `token_expired` and closes with **4401**.
-- **Revocation:** the server re-checks the access-token deny-list about every 15 s. If the
-  user logs out with this token, the session closes with reason `token_revoked` and code
-  **4401**.
-- **Deactivated accounts:** the server checks before every turn that the account is still
-  active.
-
-Access tokens last `ACCESS_TOKEN_EXPIRE_MINUTES` (30 by default), and sessions last up to
-`WS_MAX_SESSION_MINUTES`. To keep a session going past the token's lifetime, refresh the
-token over HTTP and send it as `auth.refresh`. It must belong to the same user.
+The backend's voice proxy opens this socket with the internal headers on the handshake
+(`X-Internal-Key`, `X-Store-Id`, `X-Customer-Id`, `X-Customer-Verified`). A wrong or missing
+key, or an unknown store, closes the socket with **4401** before `session.start` is read.
+The shopper's widget token is checked by the backend, which closes its side when the
+shopper's session ends. Sessions last up to `WS_MAX_SESSION_MINUTES`.
 
 ## Close codes
 

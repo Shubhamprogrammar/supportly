@@ -1,235 +1,92 @@
-# Personal AI Voice Companion — Backend
+# AI service: the support agent behind Supportly
 
-Backend for a friendly, multilingual (English / Hindi / Hinglish) AI voice companion that
-remembers context and can do things for its user. It uses FastAPI, PostgreSQL + pgvector,
-Redis and the OpenAI API. **This repository is the backend only; there is no frontend.**
+The private AI service of the support platform (see the [root README](../README.md) and
+[../docs/architecture.md](../docs/architecture.md)). It runs a store's support assistant:
+- the model and its tools: store documents, products, orders, returns, cancellations, handover
+- RAG over each store's knowledge base
+- long-term memory per shopper
+- streaming chat and real-time voice, in English, Hindi and Hinglish
 
-> **Status: all 8 phases complete:** foundation, auth & users, AI conversation, voice, memory,
-> agent tools, real-time WebSocket voice, production readiness. See [docs/status.md](docs/status.md)
-> for what exists today and what is planned, and [docs/deployment.md](docs/deployment.md) to
-> deploy it. Features not marked as implemented there do not exist yet.
+FastAPI, PostgreSQL + pgvector, Redis and the OpenAI API.
+
+**Only the Node backend calls this service.** There are no user accounts here. Every request
+carries:
+
+| Header | Meaning |
+|---|---|
+| `X-Internal-Key` | the shared secret (`INTERNAL_SERVICE_KEY`); every route except health needs it |
+| `X-Store-Id` | the store (knowledge-base routes need only this) |
+| `X-Customer-Id` | the backend's customer id; the first request creates the shopper |
+| `X-Customer-Verified` | `true` once the backend has verified the shopper (a hint for the prompt; the backend enforces it) |
+| `X-Customer-Name` | optional, URL-encoded |
+
+For store data (settings, products, orders, returns, handovers), the service calls the
+backend's internal API at `COMMERCE_API_URL` with `COMMERCE_API_KEY`.
 
 ## Requirements
 
 - Python 3.12+ (developed on 3.14; the Docker image uses 3.13)
-- Docker with Docker Compose v2 (Podman Compose also works)
+- Docker with Docker Compose v2
 
-## Quick start (local Python + dockerized infrastructure)
+## Quick start
 
 ```bash
-# 1. Virtual environment and dependencies
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-
-# 2. Configuration
-cp .env.example .env
-python -c "import secrets; print(secrets.token_urlsafe(64))"   # paste into SECRET_KEY in .env
-# Set OPENAI_API_KEY, then choose a chat model your account has:
-python -m scripts.list_openai_models   # free call; set OPENAI_CHAT_MODEL, OPENAI_STT_MODEL,
-                                       # OPENAI_TTS_MODEL, OPENAI_TTS_VOICE, OPENAI_EMBEDDING_MODEL
-
-# 3. Start PostgreSQL (pgvector) and Redis
+cp .env.example .env        # SECRET_KEY, INTERNAL_SERVICE_KEY, COMMERCE_API_KEY, OPENAI_*
 docker compose up -d db redis
-
-# 4. Run migrations
 alembic upgrade head
-
-# 5. Start the API (auto-reload)
 uvicorn app.main:app --reload --port 8000
 ```
 
-Then open:
-
-- Swagger UI: <http://localhost:8000/docs> (disabled when `APP_ENV=production`)
-- Liveness: `curl localhost:8000/api/v1/health`
-- Readiness: `curl localhost:8000/api/v1/ready` → `200 {"status":"ready",...}` or `503`
-
-## Trying the API
-
-### Swagger
-
-1. Open <http://localhost:8000/docs>.
-2. `POST /api/v1/auth/register` with `{"email": "...", "password": "at-least-8-chars"}`.
-3. `POST /api/v1/auth/login` and copy `access_token`.
-4. Click **Authorize**, paste the token (without the `Bearer ` prefix), and call `/users/me`.
-
-### curl
+Swagger UI is at <http://localhost:8000/docs> (not in production). To call the API by hand,
+send the headers above with any HTTP client, for example:
 
 ```bash
-B=localhost:8000/api/v1
-curl -s -H 'content-type: application/json' \
-  -d '{"email":"me@example.com","password":"a-good-password","timezone":"Asia/Kolkata"}' $B/auth/register
-TOKEN=$(curl -s -H 'content-type: application/json' \
-  -d '{"email":"me@example.com","password":"a-good-password"}' $B/auth/login | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
-curl -s -H "Authorization: Bearer $TOKEN" $B/users/me
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"preferred_language":"hinglish"}' $B/users/me
+H=(-H "X-Internal-Key: $INTERNAL_SERVICE_KEY" -H "X-Store-Id: store_1" -H "X-Customer-Id: cust_1")
+curl -s "${H[@]}" -H 'content-type: application/json' -d '{"message":"Where is my order?"}' \
+  localhost:8000/api/v1/chat
 ```
 
-### Talking to the companion
+Store tools need the backend running (they call its internal API). Without it, replies
+still work, and tool calls report that the store's systems can't be reached.
 
-```bash
-# New conversation (omit conversation_id)
-curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"message":"Yaar, aaj ka din bahut lamba tha"}' $B/chat
-# Continue it
-curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"conversation_id":"<id from above>","message":"Haan, office mein bahut kaam tha"}' $B/chat
-# Streaming (Server-Sent Events)
-curl -N -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"message":"Tell me a fun fact"}' $B/chat/stream
-```
+## Main endpoints (prefix `/api/v1`)
 
-The SSE stream sends `start` `{conversation_id}`, then `delta` `{text}` events, then either
-`done` (the same body as `POST /chat`) or `error` `{code, message}`. A turn is saved only when
-it completes successfully, so retrying a failed turn never creates duplicates.
+| Endpoint | What it does |
+|---|---|
+| `POST /chat`, `POST /chat/stream` | one turn (JSON or Server-Sent Events: `start`, `delta`, `tool_started`, `tool`, `done`, `error`) |
+| `GET/POST/PATCH/DELETE /conversations...` | the shopper's conversations; `POST /conversations/{id}/messages` appends agent-side messages |
+| `POST /voice/turn`, `POST /voice/transcribe`, `POST /voice/synthesize` | voice over HTTP |
+| `WS /ws/voice/{id\|new}` | real-time voice ([docs/websocket-protocol.md](docs/websocket-protocol.md)); the headers above go on the handshake |
+| `GET/POST/DELETE /memories...` | what the assistant remembers about the shopper |
+| `GET /tools`, `POST /tools/confirmations/{id}/approve\|reject` | tools, and confirming an action |
+| `/knowledge/documents` (`file`, `url`, `text`, `{id}/reindex`), `POST /knowledge/search` | the store's knowledge base |
+| `POST /assist/handoff`, `/assist/summary`, `/assist/suggest-reply` | handover to a person, summaries, draft replies for agents |
 
-### Voice
+### Tools the assistant can use
 
-```bash
-# Speech-to-text only
-curl -s -H "Authorization: Bearer $TOKEN" -F file=@hello.m4a $B/voice/transcribe
-# Text-to-speech (streams audio; voice and speed default to your preferences)
-curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"text":"Arre yaar, chalo kal milte hain!"}' $B/voice/synthesize -o reply.mp3
-# Complete voice turn: audio in, transcript + reply + spoken reply out
-curl -s -H "Authorization: Bearer $TOKEN" -F file=@hello.m4a \
-  -F conversation_id=<optional> -F response_format=mp3 $B/voice/turn > turn.json
-python3 -c "import json,base64;d=json.load(open('turn.json'));open('reply.mp3','wb').write(base64.b64decode(d['audio']['data_base64']))"
-```
+`search_knowledge_base`, `search_products`, `list_my_orders`, `get_order_status`,
+`check_return_eligibility`, `start_return` (confirmation), `cancel_order` (confirmation),
+`handoff_to_human`, `find_memories`, `delete_memory` (confirmation),
+`confirm_pending_action`, and optionally `search_web`. A store can switch returns,
+cancellations and handover off; switched-off tools aren't offered to the model.
 
-Uploads can be flac, mp3, mp4/m4a, ogg, wav or webm, up to `MAX_AUDIO_SIZE_MB`. The format is
-detected from the file's bytes; its name and claimed type are ignored. Raw audio is **not
-stored** unless `AUDIO_RETENTION_ENABLED=true`. In that case it's written under
-`AUDIO_STORAGE_PATH` and deleted along with its conversation.
+### Knowledge base (RAG)
 
-### Memory
+1. A document is added as an upload (PDF, Markdown, text, HTML), a public URL (fetched
+   safely, private addresses refused) or pasted text.
+2. In the background, it's split into heading-aware chunks with overlap and embedded.
+3. Search combines vector similarity (pgvector) and Postgres full-text search with
+   reciprocal rank fusion. A weak vector match is dropped unless keyword search also
+   found it.
 
-The companion remembers important things you share, such as your name, goals, preferences,
-projects and anything you ask it to remember, and brings them up naturally in later
-conversations. This happens in the background after each reply, so it never slows a reply down.
-
-```bash
-curl -s -H "Authorization: Bearer $TOKEN" $B/memories                       # what it remembers
-curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"content":"I prefer short answers","category":"preference"}' $B/memories
-curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"query":"what do I like to drink"}' $B/memories/search              # by meaning
-curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$B/memories?confirm=true"   # forget everything
-curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-  -d '{"memory_enabled":false}' $B/users/me/preferences                    # turn memory off
-```
-
-With memory off, nothing is recalled or saved. Existing memories stay until you delete them.
-Passwords, PINs, card and ID numbers are never saved.
-
-### Actions (tools)
-
-The companion can act on requests made in plain language, in English, Hindi or Hinglish:
-- **Reminders:** create, list, change or delete them ("Kal shaam 6 baje gym yaad dila dena").
-- **To-do list:** add, list, update or delete tasks.
-- **Settings:** change voice, speech speed, language or memory.
-- **Memory:** look up or forget specific things it remembers.
-- **Web search:** only if `WEB_SEARCH_PROVIDER=openai` is set.
-
-Times are resolved in your timezone. If something is unclear ("remind me later"), it asks
-instead of guessing.
-
-**Confirmations.** Destructive actions (deleting, or turning memory off) are not carried out
-straight away. The chat response includes an `actions` entry with
-`status: "awaiting_confirmation"` and a `confirmation` object. Approve it with
-`POST /tools/confirmations/{id}/approve`, or just say "yes" / "haan, kar do" in the next
-message. A conversational approval only works when your actual message is an explicit yes,
-so the model can't approve on your behalf. Confirmations expire after
-`CONFIRMATION_TTL_MINUTES`.
-
-Every action, including rejected attempts, is logged and visible at `GET /tools/executions`.
-
-**Reminders are stored, not delivered.** There's no push or notification channel yet, because
-no client app exists. They're listed by `GET /reminders`, and the companion is told not to
-promise alarms.
-
-### Voice test page (browser)
-
-In development, open **<http://localhost:8000/voice-test>** (Chrome or Firefox):
-
-1. Register or log in.
-2. Click **Connect**.
-3. Hold the button (or hold Space) and speak in English, Hindi or Hinglish, then release.
-
-Mira's reply streams in as text and plays as she speaks. Other ways to use it:
-- Tick **Hands-free** to have speech detected automatically. Use headphones, so Mira doesn't
-  hear herself.
-- Talk over her to interrupt.
-- Type messages in the box at the bottom.
-- Approve or reject confirmation requests with buttons.
-- Choose Mira's voice and speed: **Preview** plays a sample, and **Save as my voice** stores
-  it in your preferences, so every reply uses it, voice turns included.
-
-Each turn shows its latency.
-
-This is a single static file ([app/static/voice-test.html](app/static/voice-test.html)) that uses
-the public WebSocket API. It's a developer tool, not the product frontend. It is never served
-when `APP_ENV=production`, and `TEST_UI_ENABLED=false` turns it off elsewhere too. The
-microphone needs `localhost` or HTTPS.
-
-### Real-time voice (WebSocket)
-
-`ws://localhost:8000/api/v1/ws/voice/{conversation_id|new}` carries a continuous voice
-conversation:
-- **Streaming:** the user's audio streams in, the transcript and the companion's reply stream
-  back as text, and its **speech streams sentence by sentence**.
-- **Barge-in:** talking over the companion cancels its reply instantly.
-
-The full event protocol, close codes and what is and isn't truly real-time are in
-[docs/websocket-protocol.md](docs/websocket-protocol.md).
-
-### Endpoints
-
-| Method | Path | Auth | Notes |
-|---|---|---|---|
-| GET | `/health` | – | Liveness |
-| GET | `/ready` | – | Postgres + pgvector + Redis; 503 if any is down |
-| POST | `/auth/register` | – | 201 → public user. Rate-limited |
-| POST | `/auth/login` | – | → `{access_token, refresh_token, token_type, expires_in}`. Rate-limited |
-| POST | `/auth/refresh` | – | Body `{refresh_token}`. Rotates: the old refresh token stops working |
-| POST | `/auth/logout` | Bearer | Body `{refresh_token?}`. Revokes the access token and the given refresh token. 204 |
-| GET | `/auth/me` | Bearer | Identity |
-| GET/PATCH | `/users/me` | Bearer | User + profile (`display_name`, `preferred_language`, `timezone`) |
-| GET/PATCH | `/users/me/preferences` | Bearer | `personality`, `voice`, `speech_speed`, `memory_enabled`, `conversation_retention_days` |
-| POST | `/chat` | Bearer | `{message, conversation_id?}` → `{conversation, user_message, assistant_message}`. Per-user rate limit |
-| POST | `/chat/stream` | Bearer | Same body; SSE response |
-| POST | `/conversations` | Bearer | `{title?}` → 201 |
-| GET | `/conversations` | Bearer | `?status=active\|archived&limit&offset`; most recent first |
-| GET/PATCH/DELETE | `/conversations/{id}` | Bearer | PATCH `{title?, status?}`. DELETE removes the conversation and all its messages |
-| GET | `/conversations/{id}/messages` | Bearer | `?limit&offset`; oldest first |
-| POST | `/voice/transcribe` | Bearer | multipart `file` → `{text, duration_seconds}`. Nothing stored |
-| POST | `/voice/synthesize` | Bearer | `{text, voice?, speed?, format?}` → streamed audio |
-| GET | `/memories` | Bearer | `?category&limit&offset`; most recently updated first |
-| POST | `/memories` | Bearer | `{content, category?, importance?}` → 201 |
-| GET/PATCH/DELETE | `/memories/{id}` | Bearer | PATCH `{content?, category?, importance?}` |
-| DELETE | `/memories?confirm=true` | Bearer | Delete all memories → `{deleted}` |
-| POST | `/memories/search` | Bearer | `{query, limit?}` → `{results: [{memory, similarity}]}` |
-| POST | `/reminders` | Bearer | `{title, scheduled_at (ISO 8601 with offset), description?}` → 201 |
-| GET | `/reminders` | Bearer | `?status&from&to&limit&offset`; soonest first |
-| GET/PATCH/DELETE | `/reminders/{id}` | Bearer | PATCH `{title?, scheduled_at?, description?, status?}` |
-| POST | `/tasks` | Bearer | `{title, description?, due_date?}` → 201 |
-| GET | `/tasks` | Bearer | `?status&limit&offset`; earliest due first |
-| GET/PATCH/DELETE | `/tasks/{id}` | Bearer | PATCH `{title?, description?, status?, due_date?}` |
-| GET | `/tools` | Bearer | Available actions and whether each needs confirmation |
-| GET | `/tools/executions` | Bearer | Audit log of actions, `?status&limit&offset` |
-| GET | `/tools/confirmations` | Bearer | Actions awaiting your approval |
-| POST | `/tools/confirmations/{id}/approve` · `/reject` | Bearer | Decide on a pending action |
-| WS | `/ws/voice/{conversation_id\|new}` | `session.start` token or Bearer header | Real-time voice; see docs/websocket-protocol.md |
-| POST | `/voice/turn` | Bearer | multipart `file`, `conversation_id?`, `response_format?` → `{conversation, user_message, assistant_message, audio{format,mime_type,data_base64}, audio_error, timings}` |
-
-All paths are under `/api/v1`. Errors always have the shape `{"error": {"code", "message", "request_id"}}`.
+Code: `app/knowledge/`, `app/services/knowledge.py`.
 
 ## Run everything in Docker
 
 ```bash
-cp .env.example .env    # set SECRET_KEY first
+cp .env.example .env    # set SECRET_KEY, INTERNAL_SERVICE_KEY, COMMERCE_API_KEY first
 docker compose up -d --build
 curl localhost:8000/api/v1/ready
 docker compose logs -f api
@@ -345,17 +202,19 @@ app/
   main.py            app factory, lifespan, middleware wiring
   core/              config, database, redis, logging, middleware, exceptions
   api/               dependencies, router, routes/ (thin HTTP handlers), websocket/
-  ai/                companion engine: agent, personality, prompts, context, language, OpenAI client
+  ai/                agent, tones, prompts, context, language, OpenAI client
+  commerce/          principal and store settings, client for the backend's internal API
+  knowledge/         document extraction, chunking, safe page fetching
   audio/             voice engine: validation, STT, TTS, streaming helpers, optional audio storage
   memory/            memory engine: embeddings, retrieval, extraction, summaries
   tools/             tool engine: registry, strict schemas, executor, confirmations, tools
-  services/          business logic (auth, users, conversations, chat, voice, memories, reminders/tasks, tool actions)
+  services/          business logic (conversations, chat, voice, memories, knowledge, handoff, tool actions)
   schemas/           Pydantic request/response models
-  models/            SQLAlchemy ORM models (users, profiles, preferences, refresh tokens, conversations, messages)
+  models/            SQLAlchemy ORM models (shoppers, profiles, conversations, messages, memories, knowledge base)
   repositories/      data access (PostgreSQL, Redis)
 migrations/          Alembic (async)
 docker/postgres/     DB init scripts
-scripts/             start.sh (container entrypoint), maintenance, purge, load check, model listing, live smoke tests
+scripts/             start.sh (container entrypoint), maintenance, purge, model listing, live smoke tests
 tests/{unit,api,integration}
 docs/                architecture, status, deployment, WebSocket protocol
 ```

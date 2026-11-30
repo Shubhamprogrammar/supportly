@@ -1,0 +1,51 @@
+"use client";
+
+import { useParams } from "next/navigation";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Chat } from "@/components/widget/chat";
+
+type Identity = { email: string; name?: string; hash: string };
+
+/**
+ * The widget's chat panel, loaded in an iframe by /widget/loader.js on a store's site.
+ * The host page can pass a signed identity (window.SupportWidget.identity); the
+ * loader forwards it here with postMessage.
+ */
+export default function WidgetPage() {
+  const { key } = useParams<{ key: string }>();
+  // null while rendering on the server; then whether we're inside the loader's iframe.
+  const embedded = useSyncExternalStore(
+    () => () => undefined,
+    () => window.parent !== window,
+    () => null,
+  );
+  const [identity, setIdentity] = useState<Identity | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (window.parent === window) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window.parent || event.data?.type !== "supportly:config") return;
+      const id = event.data.identity;
+      setIdentity(id && typeof id.email === "string" && typeof id.hash === "string" ? id : null);
+    };
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage({ type: "supportly:ready" }, "*");
+    const fallback = setTimeout(() => setIdentity((v) => (v === undefined ? null : v)), 800);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      clearTimeout(fallback);
+    };
+  }, []);
+
+  if (embedded === null) return null;
+  return (
+    <div className="h-screen">
+      <Chat
+        widgetKey={key}
+        identity={embedded ? identity : null}
+        waitForIdentity
+        onClose={embedded ? () => window.parent.postMessage({ type: "supportly:close" }, "*") : undefined}
+      />
+    </div>
+  );
+}
