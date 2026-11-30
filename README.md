@@ -14,8 +14,9 @@ plus a dashboard for its team. The AI agent:
 ```
 .
 ├── frontend/     Next.js 16: landing page, dashboard, live inbox, embeddable chat widget
-├── backend/      NestJS 12 (Node): auth, stores, catalogue, orders, tickets, widget API, billing
+├── backend/      Express + TypeScript (Node): auth, stores, catalogue, orders, tickets, widget API, billing
 ├── ai-service/   FastAPI (Python): AI agent, tools, RAG knowledge base, memory, voice
+├── storefront/   Next.js 16: a demo shop (the store's own website) that uses Supportly
 └── docker-compose.yml
 ```
 
@@ -38,7 +39,7 @@ cp frontend/.env.example frontend/.env.local
 docker compose up -d --build
 
 # 3. Backend (http://localhost:4000), runs its migrations on start
-cd backend && npm install && npm run start:dev
+cd backend && npm install && npm run dev
 
 # 4. Frontend (http://localhost:3000)
 cd frontend && npm install && npm run dev
@@ -54,6 +55,25 @@ you 24 products, 40 orders, and three policy documents indexed for the AI. Then:
    as an anonymous shopper. Verify with an order number and email from the Orders page.
    Without SMTP configured, the code is shown in the widget.
 3. **Inbox**: chats the AI hands over appear here with a sound. Take over, reply, hand back.
+
+### The shopper storefront (optional)
+
+`storefront/` is a separate shop website for a store, the way a merchant's own site would use
+Supportly: it reads the catalogue and places orders through the [Store API](docs/store-api.md),
+and embeds the chat widget with signed-in shoppers already verified.
+
+1. In the dashboard: **Integrations → Custom website → Create API key** (owner), and from
+   **Chat widget**, the identity secret.
+2. `cp storefront/.env.example storefront/.env.local` and fill in the key, the identity secret
+   and a `SESSION_SECRET`.
+3. `cd storefront && npm install && npm run dev`, then open <http://localhost:3001>: browse, add
+   to cart, check out (cash on delivery), then ask the chat "where is my order?". The order is
+   in the dashboard's Orders page at once.
+
+**Live order lookup** (optional): for stores that keep orders in their own system. In
+**Integrations → Live order lookup**, enter `http://localhost:3001/api/supportly`, save, and put
+the secret shown into `storefront/.env.local` as `SUPPORTLY_LOOKUP_SECRET`. The assistant then
+asks the shop's system for order details when a shopper asks. See [docs/live-lookup.md](docs/live-lookup.md).
 
 Everything in containers instead (no hot reload):
 
