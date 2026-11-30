@@ -4,10 +4,9 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.audio.audio_utils import OutputAudioFormat
 from app.schemas.chat import MAX_MESSAGE_CHARS
-from app.schemas.common import StrictRequest
+from app.schemas.common import StrictRequest, VoiceName
 from app.schemas.conversations import ConversationResponse, MessageResponse
 from app.schemas.tools import ToolActionResponse
-from app.schemas.users import VoiceName
 
 
 class TranscriptionResponse(BaseModel):

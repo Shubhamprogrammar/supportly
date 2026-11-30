@@ -1,8 +1,9 @@
 """WebSocket endpoint for real-time voice: /api/v1/ws/voice/{conversation_id | "new"}.
 
-Thin transport layer: accept → per-IP connect limit → authenticate → per-user session
-cap → pump frames into ``VoiceSession``, closing when the access token expires or is
-revoked. The protocol is documented in docs/websocket-protocol.md.
+Thin transport layer: accept → per-IP connect limit → authenticate the Node backend
+(X-Internal-Key plus store and shopper headers on the handshake) → per-shopper session
+cap → pump frames into ``VoiceSession``. Browsers never connect here directly: Node
+proxies the widget's socket. The protocol is documented in docs/websocket-protocol.md.
 
 Frame sizes are bounded twice: uvicorn's ``--ws-max-size`` (scripts/start.sh) rejects
 oversized frames before they're buffered, and the checks here cover other servers.
@@ -21,15 +22,17 @@ from pydantic import ValidationError
 from starlette.websockets import WebSocketDisconnect, WebSocketState
 
 from app.api.dependencies import RealtimeDepsDep, client_ip
-from app.core.exceptions import AuthenticationError, ServiceUnavailableError
+from app.commerce.context import ShopperContext
+from app.core.exceptions import AppError, AuthenticationError
+from app.core.internal_auth import principal_from_headers
 from app.core.rate_limit import RateLimiter
+from app.repositories.users import UserRepository
 from app.schemas.realtime import AuthRefresh, CloseCode, SessionStart, client_message_adapter
 from app.services.voice_session import (
-    REVOCATION_CHECK_SECONDS,
+    SLOT_RENEW_SECONDS,
     RealtimeDeps,
     Sender,
     SessionSlots,
-    SocketAuth,
     VoiceSession,
 )
 
@@ -44,12 +47,6 @@ async def _fail(websocket: WebSocket, code: int, error: str, message: str) -> No
                 {"type": "error", "code": error, "message": message, "fatal": True}
             )
             await websocket.close(code=code, reason=error)
-
-
-def _bearer(websocket: WebSocket) -> str | None:
-    header = websocket.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
-    return token.strip() if scheme.lower() == "bearer" and token.strip() else None
 
 
 async def _receive(websocket: WebSocket, wait_seconds: float) -> dict[str, Any]:
@@ -71,13 +68,17 @@ def _error(code: str, message: str) -> dict[str, Any]:
     return {"type": "error", "code": code, "message": message, "fatal": False}
 
 
-async def _refresh(auth: SocketAuth, message: AuthRefresh, deps: RealtimeDeps) -> SocketAuth | None:
-    """A fresh token for the same user, or None if it's invalid or belongs to someone else."""
-    try:
-        fresh = await deps.authenticate(message.token)
-    except (AuthenticationError, ServiceUnavailableError):
-        return None
-    return fresh if fresh.user_id == auth.user_id else None
+async def _authenticate(
+    websocket: WebSocket, deps: RealtimeDeps
+) -> tuple[uuid.UUID, ShopperContext]:
+    """Check the handshake headers Node sent, and load (or create) the shopper."""
+    principal = principal_from_headers(websocket.headers, deps.settings)
+    store = await deps.commerce.store_config(principal.store_id)
+    async with deps.session_factory() as session:
+        user = await UserRepository(session).get_or_create_for_principal(principal)
+        await session.commit()
+        user_id = user.id
+    return user_id, ShopperContext(principal=principal, store=store, commerce=deps.commerce)
 
 
 @router.websocket("/ws/voice/{conversation_ref}")
@@ -90,6 +91,14 @@ async def voice_socket(websocket: WebSocket, conversation_ref: str, deps: Realti
             websocket, CloseCode.TOO_MANY_SESSIONS, "rate_limited", "Too many connection attempts."
         )
         return
+    try:
+        user_id, shopper = await _authenticate(websocket, deps)
+    except AuthenticationError:
+        await _fail(websocket, CloseCode.UNAUTHORIZED, "unauthenticated", "Authentication failed.")
+        return
+    except AppError as exc:
+        await _fail(websocket, CloseCode.UNAUTHORIZED, exc.code, exc.message)
+        return
 
     if conversation_ref == "new":
         conversation_id = None
@@ -100,7 +109,7 @@ async def voice_socket(websocket: WebSocket, conversation_ref: str, deps: Realti
             await _fail(websocket, CloseCode.NOT_FOUND, "not_found", "Conversation not found.")
             return
 
-    # 1. The first message must be session.start (it may carry the access token).
+    # 1. The first message must be session.start.
     try:
         first = await _receive(websocket, settings.ws_auth_timeout_seconds)
     except TimeoutError:
@@ -122,19 +131,7 @@ async def voice_socket(websocket: WebSocket, conversation_ref: str, deps: Realti
         )
         return
 
-    # 2. Authenticate (Authorization header for native clients, else token in session.start).
-    token = _bearer(websocket) or config.token
-    try:
-        if not token:
-            raise AuthenticationError()
-        auth = await deps.authenticate(token)
-    except (AuthenticationError, ServiceUnavailableError):
-        await _fail(websocket, CloseCode.UNAUTHORIZED, "unauthenticated", "Authentication failed.")
-        return
-
-    user_id = auth.user_id
-
-    # 3. Per-user concurrent session cap.
+    # 2. Per-shopper concurrent session cap.
     slots = SessionSlots(deps.redis, settings.ws_max_sessions_per_user)
     slot_id = uuid.uuid4().hex
     if not await slots.acquire(user_id, slot_id):
@@ -147,7 +144,7 @@ async def voice_socket(websocket: WebSocket, conversation_ref: str, deps: Realti
         return
 
     sender = Sender(websocket.send_json, websocket.send_bytes)
-    session = VoiceSession(sender, deps, user_id, conversation_id, config)
+    session = VoiceSession(sender, deps, user_id, conversation_id, config, shopper)
     deadline = opened + settings.ws_max_session_minutes * 60
     close_code, reason = CloseCode.NORMAL, "session_end"
     logger.info("voice session opened", extra={"fields": {"session_id": session.id}})
@@ -157,29 +154,22 @@ async def voice_socket(websocket: WebSocket, conversation_ref: str, deps: Realti
             return
         last_frame = last_renewal = time.monotonic()
         while True:
-            if time.monotonic() - last_renewal >= REVOCATION_CHECK_SECONDS:
+            if time.monotonic() - last_renewal >= SLOT_RENEW_SECONDS:
                 await slots.renew(user_id, slot_id)  # keep our lease on the session slot
                 last_renewal = time.monotonic()
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 close_code, reason = CloseCode.NORMAL, "max_duration"
                 break
-            if auth.seconds_left() <= 0:
-                close_code, reason = CloseCode.UNAUTHORIZED, "token_expired"
-                break
-            due = time.monotonic() - auth.checked_at >= REVOCATION_CHECK_SECONDS
-            if due and await deps.token_revoked(auth):  # e.g. the user logged out elsewhere
-                close_code, reason = CloseCode.UNAUTHORIZED, "token_revoked"
-                break
             idle_left = settings.ws_idle_timeout_seconds - (time.monotonic() - last_frame)
             if idle_left <= 0:
                 close_code, reason = CloseCode.NORMAL, "idle_timeout"
                 break
-            wait = min(idle_left, remaining, auth.seconds_left(), REVOCATION_CHECK_SECONDS)
+            wait = min(idle_left, remaining, SLOT_RENEW_SECONDS)
             try:
                 frame = await _receive(websocket, max(wait, 0.01))
             except TimeoutError:
-                continue  # re-check idle time, the session deadline and the token above
+                continue  # re-check idle time and the session deadline above
             last_frame = time.monotonic()
             if frame.get("type") == "websocket.disconnect":
                 reason = "client_disconnected"
@@ -196,14 +186,8 @@ async def voice_socket(websocket: WebSocket, conversation_ref: str, deps: Realti
             except (ValueError, ValidationError):
                 await sender.json(_error("invalid_message", "Unrecognised or invalid message."))
                 continue
-            if isinstance(message, AuthRefresh):
-                if fresh := await _refresh(auth, message, deps):
-                    auth = fresh
-                    await sender.json(
-                        {"type": "auth.refreshed", "expires_at": auth.expires_at.isoformat()}
-                    )
-                else:
-                    await sender.json(_error("unauthenticated", "That token isn't valid."))
+            if isinstance(message, AuthRefresh):  # tokens are Node's job; nothing to refresh
+                await sender.json({"type": "auth.refreshed", "expires_at": None})
                 continue
             if not await session.on_message(message):
                 break

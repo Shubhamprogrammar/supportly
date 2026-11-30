@@ -11,9 +11,11 @@ class Language(StrEnum):
 
 
 class PersonalityStyle(StrEnum):
-    """Companion personality presets. The prompt for each is defined in Phase 3."""
+    """Support-agent tone presets; each store picks one (see app/ai/personality.py)."""
 
-    WARM_FRIEND = "warm_friend"
+    FRIENDLY = "friendly"
+    PROFESSIONAL = "professional"
+    CONCISE = "concise"
 
 
 class ConversationStatus(StrEnum):
@@ -32,13 +34,11 @@ class MessageType(StrEnum):
 
 
 class MemoryCategory(StrEnum):
-    PREFERENCE = "preference"
-    PERSONAL = "personal"  # facts the user shared about themselves / their life
-    GOAL = "goal"
-    LEARNING = "learning"
-    PROJECT = "project"
-    DECISION = "decision"
-    ROUTINE = "routine"  # recurring habits or requirements
+    PREFERENCE = "preference"  # sizes, brands, delivery or contact preferences
+    PERSONAL = "personal"  # facts the shopper shared about themselves
+    ISSUE = "issue"  # problems they had: damaged parcel, late delivery, wrong item
+    PURCHASE = "purchase"  # what they bought or are interested in
+    DECISION = "decision"  # outcomes: refund agreed, replacement sent
     CONVERSATION_SUMMARY = "conversation_summary"
     OTHER = "other"
 
@@ -49,18 +49,6 @@ class MemorySource(StrEnum):
     SUMMARY = "summary"  # a conversation summary
 
 
-class ReminderStatus(StrEnum):
-    PENDING = "pending"
-    DONE = "done"
-    CANCELLED = "cancelled"
-
-
-class TaskStatus(StrEnum):
-    TODO = "todo"
-    IN_PROGRESS = "in_progress"
-    DONE = "done"
-
-
 class ToolExecutionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"  # the tool ran (or tried to) and reported an error
@@ -68,3 +56,15 @@ class ToolExecutionStatus(StrEnum):
     AWAITING_CONFIRMATION = "awaiting_confirmation"
     CANCELLED = "cancelled"  # the user declined
     EXPIRED = "expired"  # confirmation not given in time
+
+
+class KnowledgeSourceType(StrEnum):
+    FILE = "file"
+    URL = "url"
+    TEXT = "text"
+
+
+class KnowledgeStatus(StrEnum):
+    PROCESSING = "processing"
+    READY = "ready"
+    FAILED = "failed"

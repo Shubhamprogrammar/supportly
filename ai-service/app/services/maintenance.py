@@ -17,7 +17,6 @@ from app.core.audit import audit_event
 from app.core.config import Settings
 from app.models.enums import ToolExecutionStatus
 from app.models.productivity import ToolExecution
-from app.models.refresh_token import RefreshToken
 from app.services.conversations import ConversationService
 
 logger = logging.getLogger(__name__)
@@ -26,7 +25,6 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True, slots=True)
 class MaintenanceReport:
     conversations_purged: int
-    refresh_tokens_pruned: int
     confirmations_expired: int
     tool_executions_pruned: int
 
@@ -48,25 +46,11 @@ class MaintenanceService:
             conversations_purged=await ConversationService(
                 self._session, self._audio_store
             ).purge_expired(),
-            refresh_tokens_pruned=await self.prune_refresh_tokens(now),
             confirmations_expired=await self.expire_confirmations(now),
             tool_executions_pruned=await self.prune_tool_executions(now),
         )
         logger.info("maintenance completed", extra={"fields": report.as_dict()})
         return report
-
-    async def prune_refresh_tokens(self, now: datetime) -> int:
-        """Delete refresh-token records past expiry.
-
-        Revoked-but-unexpired records are kept on purpose: reuse detection needs them
-        to recognise a stolen, already-rotated token (and then revoke the whole family).
-        Once expired, the JWT itself is rejected, so the record has no further use.
-        """
-        result = await self._session.execute(
-            delete(RefreshToken).where(RefreshToken.expires_at < now)
-        )
-        await self._session.commit()
-        return result.rowcount or 0
 
     async def expire_confirmations(self, now: datetime) -> int:
         """Mark confirmations nobody answered in time as expired (they can't be approved)."""
@@ -84,7 +68,7 @@ class MaintenanceService:
     async def prune_tool_executions(self, now: datetime) -> int:
         """Delete tool audit rows older than TOOL_EXECUTION_RETENTION_DAYS.
 
-        Their inputs/outputs can contain personal details (reminder text, search
+        Their inputs/outputs can contain personal details (order numbers, search
         queries), so they shouldn't be kept forever. Pending confirmations are never
         deleted here; they're expired first, then age out like any other row.
         """

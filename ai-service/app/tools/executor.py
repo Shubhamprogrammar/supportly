@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.client import elapsed_ms
 from app.ai.llm import ToolCall, ToolResultItem
+from app.commerce.client import CommerceError
+from app.commerce.context import ShopperContext
 from app.core.audit import audit_event
 from app.core.config import Settings
 from app.core.exceptions import AppError
@@ -50,6 +52,8 @@ class ToolActivity:
     status: ToolExecutionStatus
     error_code: str | None = None
     confirmation: PendingConfirmation | None = None
+    # A card for the shopper's screen, e.g. {"type": "order", ...} (see tools/base.py).
+    display: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +144,10 @@ class ToolExecutor:
 
         try:
             output = await tool.run(self._ctx, args)
+        except CommerceError as exc:
+            return await self._finish(
+                call, start, ToolExecutionStatus.FAILED, validated, None, exc.code, exc.message
+            )
         except (ToolError, AppError) as exc:
             await self._ctx.rollback()
             return await self._finish(
@@ -164,7 +172,7 @@ class ToolExecutor:
     ) -> ToolRunResult:
         try:
             summary = await tool.confirmation_summary(self._ctx, args)
-        except (ToolError, AppError) as exc:  # e.g. the item to delete doesn't exist
+        except (ToolError, AppError, CommerceError) as exc:  # e.g. the item to delete doesn't exist
             return await self._finish(
                 call, start, ToolExecutionStatus.FAILED, validated, None, exc.code, exc.message
             )
@@ -208,6 +216,7 @@ class ToolExecutor:
         error_code: str | None = None,
         error_message: str | None = None,
     ) -> ToolRunResult:
+        display = output.pop("display", None) if output else None
         execution = ToolExecution(
             user_id=self._ctx.user.id,
             conversation_id=self._ctx.conversation_id,
@@ -228,7 +237,13 @@ class ToolExecutor:
         )
         return ToolRunResult(
             ToolResultItem(call.call_id, _dump(payload)),
-            ToolActivity(execution.id, call.name, status, error_code),
+            ToolActivity(
+                execution.id,
+                call.name,
+                status,
+                error_code,
+                display=display if isinstance(display, dict) else None,
+            ),
         )
 
     def _log(
@@ -261,6 +276,7 @@ def build_tool_context(
     conversation_id: uuid.UUID | None,
     user_message: str,
     now: datetime,
+    shopper: ShopperContext | None = None,
 ) -> ToolContext:
     return ToolContext(
         user=user,
@@ -270,4 +286,5 @@ def build_tool_context(
         conversation_id=conversation_id,
         user_message=user_message,
         now=now,
+        shopper=shopper,
     )

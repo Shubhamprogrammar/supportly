@@ -1,4 +1,6 @@
-from pydantic import BaseModel, ConfigDict
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 
 class ORMResponse(BaseModel):
@@ -11,3 +13,7 @@ class StrictRequest(BaseModel):
     """Base for request bodies: unknown fields are rejected, strings trimmed."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+# A TTS voice name (validated against OPENAI_TTS_VOICES by the voice service).
+VoiceName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,32}$")]

@@ -8,7 +8,6 @@ from app.core.config import Settings
 from app.core.redis import RedisClient
 from app.models.enums import ToolExecutionStatus
 from app.models.productivity import ToolExecution
-from app.models.refresh_token import RefreshToken
 from app.models.user import User, UserPreferences, UserProfile
 from app.services.maintenance import MaintenanceService
 from scripts import maintenance as maintenance_script
@@ -18,7 +17,7 @@ NOW = datetime.now(UTC)
 
 
 async def _user(session: AsyncSession, email: str = "m@example.com") -> User:
-    user = User(email=email, password_hash="x")
+    user = User(store_id="store_test", external_id=email.replace("@", "_at_"))
     user.profile = UserProfile()
     user.preferences = UserPreferences()
     session.add(user)
@@ -55,23 +54,6 @@ async def _execution(
 
 async def _ids(session: AsyncSession, model) -> set:
     return set(await session.scalars(select(model.id)))
-
-
-async def test_prunes_only_expired_refresh_tokens(db_session: AsyncSession) -> None:
-    user = await _user(db_session)
-    expired = RefreshToken(user_id=user.id, jti="expired", expires_at=NOW - timedelta(hours=1))
-    # Revoked but not yet expired: kept so reuse of a rotated token is still detected.
-    revoked = RefreshToken(
-        user_id=user.id, jti="revoked", expires_at=NOW + timedelta(days=1), revoked_at=NOW
-    )
-    live = RefreshToken(user_id=user.id, jti="live", expires_at=NOW + timedelta(days=1))
-    db_session.add_all([expired, revoked, live])
-    await db_session.flush()
-
-    pruned = await MaintenanceService(db_session, make_settings()).prune_refresh_tokens(NOW)
-
-    assert pruned == 1
-    assert await _ids(db_session, RefreshToken) == {revoked.id, live.id}
 
 
 async def test_expires_stale_confirmations(db_session: AsyncSession) -> None:
@@ -113,13 +95,11 @@ async def test_tool_execution_retention_can_be_disabled(db_session: AsyncSession
 
 async def test_run_reports_every_step(db_session: AsyncSession) -> None:
     user = await _user(db_session)
-    db_session.add(RefreshToken(user_id=user.id, jti="old", expires_at=NOW - timedelta(days=1)))
     await _execution(db_session, user, status=ToolExecutionStatus.SUCCEEDED, age_days=365)
     await db_session.flush()
 
     report = await MaintenanceService(db_session, make_settings()).run()
 
-    assert report.refresh_tokens_pruned == 1
     assert report.tool_executions_pruned == 1
     assert report.conversations_purged == 0
 

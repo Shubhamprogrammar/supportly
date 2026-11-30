@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from app.api.dependencies import get_health_service
 from app.main import create_app
 from app.services.health import HealthService
-from tests.conftest import make_settings
+from tests.conftest import as_shopper, make_settings
 
 
 async def _ok() -> None:
@@ -94,12 +94,12 @@ async def test_chunked_body_without_content_length_is_cut_off(client: httpx.Asyn
     """A streamed body can't bypass the size limit by omitting Content-Length."""
 
     async def oversized():
-        yield b'{"email": "a@example.com", "password": "'
+        yield b'{"message": "'
         for _ in range(3):
             yield b"x" * (512 * 1024)  # 1.5 MB total > the 1 MB JSON limit
         yield b'"}'
 
-    response = await client.post("/api/v1/auth/login", content=oversized())
+    response = await client.post("/api/v1/chat", content=oversized())
     assert "content-length" not in response.request.headers
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "request_too_large"
@@ -109,7 +109,7 @@ async def test_small_chunked_body_still_works(db_client: httpx.AsyncClient) -> N
     async def small():
         yield b"{}"
 
-    response = await db_client.post("/api/v1/auth/login", content=small())
+    response = await db_client.post("/api/v1/chat", content=small(), headers=as_shopper())
     assert response.status_code == 422  # reached validation: the body was read normally
 
 
@@ -119,7 +119,7 @@ async def test_cors_headers_present_on_413() -> None:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post(
-            "/api/v1/auth/login",
+            "/api/v1/chat",
             content=b"x" * (2 * 1024 * 1024),
             headers={"Origin": "https://app.example.com", "content-type": "application/json"},
         )
@@ -127,15 +127,39 @@ async def test_cors_headers_present_on_413() -> None:
     assert response.headers["access-control-allow-origin"] == "https://app.example.com"
 
 
-async def test_voice_test_page_served_in_development(client: httpx.AsyncClient) -> None:
-    response = await client.get("/voice-test")
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/html")
-    assert "/ws/voice/" in response.text
+async def test_every_route_but_health_needs_the_internal_key(db_client: httpx.AsyncClient) -> None:
+    assert (await db_client.get("/api/v1/health")).status_code == 200
+    for method, path in [
+        ("GET", "/api/v1/conversations"),
+        ("POST", "/api/v1/chat"),
+        ("GET", "/api/v1/memories"),
+        ("GET", "/api/v1/knowledge/documents"),
+        ("GET", "/api/v1/tools"),
+    ]:
+        missing = await db_client.request(method, path)
+        wrong = await db_client.request(
+            method, path, headers={**as_shopper(), "X-Internal-Key": "x" * 40}
+        )
+        assert missing.status_code == 401, path
+        assert wrong.status_code == 401, path
+    assert (await db_client.get("/voice-test")).status_code == 404  # the old test page is gone
 
 
-async def test_voice_test_page_absent_in_production_or_when_disabled() -> None:
-    for settings in (make_settings(app_env="production"), make_settings(test_ui_enabled=False)):
-        transport = httpx.ASGITransport(app=create_app(settings))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            assert (await client.get("/voice-test")).status_code == 404
+async def test_shopper_headers_are_validated(db_client: httpx.AsyncClient) -> None:
+    bad_customer = {**as_shopper(), "X-Customer-Id": "a b<c>"}
+    response = await db_client.get("/api/v1/conversations", headers=bad_customer)
+    assert response.status_code == 422
+    unknown_store = as_shopper(store_id="no_such_store")
+    response = await db_client.post("/api/v1/chat", json={"message": "hi"}, headers=unknown_store)
+    assert response.status_code == 404
+
+
+async def test_shoppers_are_separate_per_store(db_client: httpx.AsyncClient) -> None:
+    """The same customer id in two stores is two different shoppers."""
+    mine = as_shopper(customer="cust_9")
+    created = await db_client.post("/api/v1/conversations", json={}, headers=mine)
+    other_store = as_shopper(customer="cust_9", store_id="store_other")
+    response = await db_client.get(
+        f"/api/v1/conversations/{created.json()['id']}", headers=other_store
+    )
+    assert response.status_code == 404

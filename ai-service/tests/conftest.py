@@ -12,6 +12,7 @@ import os
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-at-least-32-characters-long")
+os.environ.setdefault("INTERNAL_SERVICE_KEY", "test-internal-key-that-is-at-least-32-characters")
 os.environ.setdefault(
     "DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/companion_test"
 )
@@ -34,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from app.api.dependencies import (  # noqa: E402
     get_audio_store,
+    get_commerce,
     get_db_session,
     get_embeddings,
     get_llm,
@@ -50,7 +52,16 @@ from app.core.config import Settings  # noqa: E402
 from app.core.redis import RedisClient  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.tools.defaults import build_registry  # noqa: E402
-from tests.fakes import FakeEmbeddings, FakeLLM, FakeSTT, FakeTTS  # noqa: E402
+from tests.fakes import (  # noqa: E402
+    TEST_STORE_ID,
+    FakeCommerce,
+    FakeEmbeddings,
+    FakeLLM,
+    FakeSTT,
+    FakeTTS,
+)
+
+INTERNAL_KEY = os.environ["INTERNAL_SERVICE_KEY"]
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/companion_test"
@@ -186,6 +197,7 @@ def build_app(
     embeddings: FakeEmbeddings | None = None,
     runner: InlineTaskRunner | None = None,
     web_search=None,
+    commerce: FakeCommerce | None = None,
 ) -> FastAPI:
     """App wired to the per-test DB session, Redis client and fake AI/voice providers.
 
@@ -194,15 +206,17 @@ def build_app(
     """
     application = create_app(settings)
     embeddings = embeddings or FakeEmbeddings()
+    llm = llm or FakeLLM()
     fakes = {
         get_db_session: session,
         get_redis: redis,
-        get_llm: llm or FakeLLM(),
+        get_llm: llm,
         get_stt: stt or FakeSTT(),
         get_tts: tts or FakeTTS(),
         get_audio_store: audio_store or DisabledAudioStore(),
         get_embeddings: embeddings,
-        get_tool_registry: build_registry(settings, embeddings, web_search),
+        get_tool_registry: build_registry(settings, embeddings, web_search, llm),
+        get_commerce: commerce or FakeCommerce(),
         get_task_runner: runner or InlineTaskRunner(),
         get_session_factory: session_factory_for(session),
     }
@@ -254,17 +268,38 @@ def task_runner() -> InlineTaskRunner:
     return InlineTaskRunner()
 
 
-async def register_and_login(
-    client: httpx.AsyncClient, email: str = "friend@example.com", **profile: object
+def internal_headers(store_id: str = TEST_STORE_ID) -> dict[str, str]:
+    """Store-level headers, as the Node backend sends them (knowledge base routes)."""
+    return {"X-Internal-Key": INTERNAL_KEY, "X-Store-Id": store_id}
+
+
+def as_shopper(
+    _client: object = None,
+    customer: str = "cust_1",
+    *,
+    store_id: str = TEST_STORE_ID,
+    verified: bool = True,
+    display_name: str | None = None,
 ) -> dict[str, str]:
-    """Create a user and return Authorization headers for them."""
-    password = "a-good-password"
-    response = await client.post(
-        "/api/v1/auth/register", json={"email": email, "password": password, **profile}
-    )
-    assert response.status_code == 201, response.text
-    login = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+    """Headers for a shopper, as the Node backend sends them.
+
+    The first request with new headers creates the shopper. ``customer`` may be any
+    label; characters Node ids can't contain (like "@") are replaced.
+    """
+    customer_id = customer.replace("@", "_at_")
+    headers = {
+        **internal_headers(store_id),
+        "X-Customer-Id": customer_id,
+        "X-Customer-Verified": "true" if verified else "false",
+    }
+    if display_name:
+        headers["X-Customer-Name"] = display_name
+    return headers
+
+
+@pytest.fixture
+def fake_commerce() -> FakeCommerce:
+    return FakeCommerce()
 
 
 @pytest.fixture
@@ -277,6 +312,7 @@ async def db_client(
     fake_tts: FakeTTS,
     fake_embeddings: FakeEmbeddings,
     task_runner: InlineTaskRunner,
+    fake_commerce: FakeCommerce,
 ) -> AsyncIterator[httpx.AsyncClient]:
     application = build_app(
         infra_settings,
@@ -287,6 +323,7 @@ async def db_client(
         tts=fake_tts,
         embeddings=fake_embeddings,
         runner=task_runner,
+        commerce=fake_commerce,
     )
     async for ac in _client_for(application):
         yield ac

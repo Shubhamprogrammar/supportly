@@ -9,11 +9,15 @@ from app.audio.storage import AudioStore, DisabledAudioStore
 from app.core.audit import audit_event
 from app.core.exceptions import NotFoundError
 from app.models.conversation import Conversation, Message
-from app.models.enums import ConversationStatus
+from app.models.enums import ConversationStatus, MessageType
 from app.models.user import User
 from app.repositories.conversations import ConversationRepository, MessageRepository
 from app.repositories.memories import MemoryRepository
-from app.schemas.conversations import ConversationCreateRequest, ConversationUpdateRequest
+from app.schemas.conversations import (
+    AppendedMessage,
+    ConversationCreateRequest,
+    ConversationUpdateRequest,
+)
 
 
 class ConversationService:
@@ -88,3 +92,25 @@ class ConversationService:
         if deleted:
             audit_event("conversation.retention_purged", count=len(deleted))
         return len(deleted)
+
+    async def append(
+        self, user: User, conversation_id: uuid.UUID, messages: Sequence[AppendedMessage]
+    ) -> list[Message]:
+        """Add messages from outside the AI (agent replies, the shopper's messages to the
+        agent) so the assistant sees the whole conversation when it takes over again."""
+        conversation = await self.get(user, conversation_id)
+        added = [
+            await self._messages.add(
+                Message(
+                    conversation_id=conversation.id,
+                    role=m.role,
+                    content=m.content,
+                    message_type=MessageType.TEXT,
+                    message_metadata={"author": m.author},
+                )
+            )
+            for m in messages
+        ]
+        await self._conversations.touch(conversation)
+        await self._session.commit()
+        return added

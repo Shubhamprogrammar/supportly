@@ -1,13 +1,13 @@
-"""The default tool set, filtered by configuration."""
+"""The default tool set, filtered by configuration (and per store, see ToolRegistry)."""
 
+from app.ai.llm import LLMProvider
 from app.core.config import Settings
 from app.memory.embeddings import EmbeddingProvider
+from app.tools.base import ToolContext
 from app.tools.confirmations import ConfirmationService, ConfirmPendingAction
 from app.tools.memories import DeleteMemory, FindMemories
-from app.tools.preferences import GetPreferences, UpdatePreferences
 from app.tools.registry import ToolRegistry
-from app.tools.reminders import CreateReminder, DeleteReminder, ListReminders, UpdateReminder
-from app.tools.tasks import CreateTask, DeleteTask, ListTasks, UpdateTask
+from app.tools.store import store_tools
 from app.tools.web_search import SearchWeb, WebSearchProvider
 
 
@@ -15,21 +15,21 @@ def build_registry(
     settings: Settings,
     embeddings: EmbeddingProvider,
     web_search: WebSearchProvider | None,
+    llm: LLMProvider | None = None,
 ) -> ToolRegistry:
     registry = ToolRegistry()
     if not settings.tools_enabled:
         return registry
+
+    def handoff_factory(ctx: ToolContext):
+        from app.services.handoff import HandoffService  # avoid an import cycle
+
+        if llm is None:
+            raise RuntimeError("handoff tool needs an LLM provider")
+        return HandoffService(ctx.session, llm, ctx.require_shopper().commerce, settings)
+
     tools = [
-        CreateReminder(),
-        ListReminders(),
-        UpdateReminder(),
-        DeleteReminder(),
-        CreateTask(),
-        ListTasks(),
-        UpdateTask(),
-        DeleteTask(),
-        GetPreferences(),
-        UpdatePreferences(),
+        *store_tools(embeddings, handoff_factory, settings),
         FindMemories(embeddings),
         DeleteMemory(embeddings),
     ]

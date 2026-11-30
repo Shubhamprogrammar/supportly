@@ -17,8 +17,8 @@ def _op(**overrides) -> dict:
     return {
         "action": "add",
         "memory_ref": None,
-        "content": "User is learning FastAPI",
-        "category": "learning",
+        "content": "Customer wears size 9 running shoes",
+        "category": "preference",
         "importance": 3,
     } | overrides
 
@@ -49,7 +49,7 @@ def test_valid_add_and_update() -> None:
         aliases,
     )
     assert [(o.action, o.memory_id) for o in ops] == [("add", None), ("update", aliases["m1"].id)]
-    assert ops[0].category is MemoryCategory.LEARNING
+    assert ops[0].category is MemoryCategory.PREFERENCE
 
 
 @pytest.mark.parametrize(

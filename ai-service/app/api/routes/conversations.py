@@ -6,6 +6,7 @@ from fastapi import APIRouter, Query, status
 from app.api.dependencies import ConversationServiceDep, CurrentUserDep
 from app.models.enums import ConversationStatus
 from app.schemas.conversations import (
+    AppendMessagesRequest,
     ConversationCreateRequest,
     ConversationPage,
     ConversationResponse,
@@ -88,3 +89,20 @@ async def list_messages(
         offset=offset,
         has_more=has_more,
     )
+
+
+@router.post(
+    "/{conversation_id}/messages",
+    response_model=list[MessageResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+async def append_messages(
+    conversation_id: uuid.UUID,
+    body: AppendMessagesRequest,
+    user: CurrentUserDep,
+    service: ConversationServiceDep,
+) -> list[MessageResponse]:
+    """Record messages exchanged with a support agent, so the AI has the full context
+    when the conversation is handed back to it. They don't trigger an AI reply."""
+    added = await service.append(user, conversation_id, body.messages)
+    return [MessageResponse.model_validate(m) for m in added]

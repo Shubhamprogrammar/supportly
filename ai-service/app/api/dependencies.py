@@ -6,11 +6,9 @@ Infrastructure objects (settings, DB, Redis, hashers) are created once in
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import HTTPConnection
 
@@ -19,26 +17,27 @@ from app.ai.llm import LLMProvider
 from app.audio.storage import AudioStore
 from app.audio.stt import SpeechToTextProvider
 from app.audio.tts import TextToSpeechProvider
+from app.commerce.client import CommerceClient
+from app.commerce.context import ShopperContext
+from app.commerce.models import Principal, StoreConfig
 from app.core.background import TaskRunner
 from app.core.config import Settings
 from app.core.database import Database
-from app.core.exceptions import AuthenticationError, RateLimitedError
+from app.core.exceptions import RateLimitedError
+from app.core.internal_auth import principal_from_headers, store_id_from_headers
 from app.core.rate_limit import RateLimiter
 from app.core.redis import RedisClient
-from app.core.security import PasswordHasher, TokenClaims, TokenService
 from app.memory.embeddings import EmbeddingProvider
 from app.models.user import User
-from app.repositories.login_attempts import LoginAttemptStore
-from app.repositories.revoked_tokens import RevokedAccessTokenStore
-from app.services.auth import AuthService
+from app.repositories.users import UserRepository
 from app.services.chat import ChatService
 from app.services.conversations import ConversationService
+from app.services.handoff import HandoffService
 from app.services.health import HealthService
+from app.services.knowledge import KnowledgeService
 from app.services.memories import MemoryService
 from app.services.memory_pipeline import MemoryCoordinator, MemoryPipeline, SessionFactory
-from app.services.productivity import ReminderService, TaskService
 from app.services.tool_actions import ToolActionService
-from app.services.users import UserService
 from app.services.voice import VoiceService
 from app.services.voice_session import RealtimeDeps
 from app.tools.registry import ToolRegistry
@@ -58,12 +57,8 @@ def get_redis(conn: HTTPConnection) -> RedisClient:
     return conn.app.state.redis
 
 
-def get_password_hasher(conn: HTTPConnection) -> PasswordHasher:
-    return conn.app.state.password_hasher
-
-
-def get_token_service(conn: HTTPConnection) -> TokenService:
-    return conn.app.state.token_service
+def get_commerce(conn: HTTPConnection) -> CommerceClient:
+    return conn.app.state.commerce
 
 
 def get_llm(conn: HTTPConnection) -> LLMProvider:
@@ -115,6 +110,56 @@ SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 DbSessionDep = Annotated[AsyncSession, Depends(get_db_session)]
 RedisDep = Annotated[RedisClient, Depends(get_redis)]
 
+# --- internal authentication (the Node backend is the only caller) -----------------
+#
+# These come first in the dependency graph of every protected route, so a request
+# without the right X-Internal-Key is rejected before anything else runs.
+
+CommerceDep = Annotated[CommerceClient, Depends(get_commerce)]
+
+
+def get_store_id(conn: HTTPConnection, settings: SettingsDep) -> str:
+    """Store-level routes (knowledge base): the key plus X-Store-Id."""
+    return store_id_from_headers(conn.headers, settings)
+
+
+StoreIdDep = Annotated[str, Depends(get_store_id)]
+
+
+def get_principal(conn: HTTPConnection, settings: SettingsDep) -> Principal:
+    """Shopper-level routes: the key plus X-Store-Id and X-Customer-Id."""
+    return principal_from_headers(conn.headers, settings)
+
+
+PrincipalDep = Annotated[Principal, Depends(get_principal)]
+
+
+async def get_current_user(principal: PrincipalDep, session: DbSessionDep) -> User:
+    """The shopper's row, created on their first request."""
+    user = await UserRepository(session).get_or_create_for_principal(principal)
+    await session.commit()
+    return user
+
+
+CurrentUserDep = Annotated[User, Depends(get_current_user)]
+
+
+async def get_store_config(store_id: StoreIdDep, commerce: CommerceDep) -> StoreConfig:
+    return await commerce.store_config(store_id)
+
+
+StoreConfigDep = Annotated[StoreConfig, Depends(get_store_config)]
+
+
+def get_shopper_context(
+    principal: PrincipalDep, store: StoreConfigDep, commerce: CommerceDep
+) -> ShopperContext:
+    return ShopperContext(principal=principal, store=store, commerce=commerce)
+
+
+ShopperContextDep = Annotated[ShopperContext, Depends(get_shopper_context)]
+
+
 # --- services -----------------------------------------------------------------
 
 
@@ -124,31 +169,7 @@ def get_health_service(
     return HealthService({"database": database.ping, "redis": redis.ping})
 
 
-def get_auth_service(
-    session: DbSessionDep,
-    settings: SettingsDep,
-    redis: RedisDep,
-    tokens: Annotated[TokenService, Depends(get_token_service)],
-    passwords: Annotated[PasswordHasher, Depends(get_password_hasher)],
-) -> AuthService:
-    login_attempts = LoginAttemptStore(
-        redis.client, settings.login_max_failures, settings.login_lockout_minutes * 60
-    )
-    return AuthService(
-        session,
-        settings,
-        tokens,
-        passwords,
-        RevokedAccessTokenStore(redis.client),
-        login_attempts if settings.rate_limit_enabled else None,
-    )
-
-
 AudioStoreDep = Annotated[AudioStore, Depends(get_audio_store)]
-
-
-def get_user_service(session: DbSessionDep, settings: SettingsDep) -> UserService:
-    return UserService(session, settings)
 
 
 def get_conversation_service(
@@ -184,8 +205,9 @@ def get_chat_service(
     memory: Annotated[MemoryCoordinator, Depends(get_memory_coordinator)],
     tools: ToolRegistryDep,
     settings: SettingsDep,
+    shopper: ShopperContextDep,
 ) -> ChatService:
-    return ChatService(session, agent, settings, memory, tools)
+    return ChatService(session, agent, settings, memory, tools, shopper)
 
 
 def get_memory_service(
@@ -195,7 +217,6 @@ def get_memory_service(
 
 
 HealthServiceDep = Annotated[HealthService, Depends(get_health_service)]
-AuthServiceDep = Annotated[AuthService, Depends(get_auth_service)]
 
 
 def get_voice_service(
@@ -209,62 +230,43 @@ def get_voice_service(
     return VoiceService(session, chat, stt, tts, audio_store, settings)
 
 
-UserServiceDep = Annotated[UserService, Depends(get_user_service)]
 ConversationServiceDep = Annotated[ConversationService, Depends(get_conversation_service)]
 ChatServiceDep = Annotated[ChatService, Depends(get_chat_service)]
 VoiceServiceDep = Annotated[VoiceService, Depends(get_voice_service)]
 MemoryServiceDep = Annotated[MemoryService, Depends(get_memory_service)]
 
 
-def get_reminder_service(session: DbSessionDep) -> ReminderService:
-    return ReminderService(session)
-
-
-def get_task_service(session: DbSessionDep) -> TaskService:
-    return TaskService(session)
-
-
-ReminderServiceDep = Annotated[ReminderService, Depends(get_reminder_service)]
-
-
 def get_tool_action_service(
-    session: DbSessionDep, registry: ToolRegistryDep, settings: SettingsDep
+    session: DbSessionDep,
+    registry: ToolRegistryDep,
+    settings: SettingsDep,
+    shopper: ShopperContextDep,
 ) -> ToolActionService:
-    return ToolActionService(session, registry, settings)
+    return ToolActionService(session, registry, settings, shopper)
 
 
 ToolActionServiceDep = Annotated[ToolActionService, Depends(get_tool_action_service)]
-TaskServiceDep = Annotated[TaskService, Depends(get_task_service)]
-
-# --- authentication -----------------------------------------------------------
-
-_bearer = HTTPBearer(auto_error=False, description="Access token from /auth/login")
 
 
-@dataclass(frozen=True, slots=True)
-class AuthContext:
-    user: User
-    claims: TokenClaims
+def get_knowledge_service(
+    session: DbSessionDep, embeddings: EmbeddingsDep, settings: SettingsDep
+) -> KnowledgeService:
+    return KnowledgeService(session, embeddings, settings)
 
 
-async def get_auth_context(
-    auth: AuthServiceDep,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
-) -> AuthContext:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise AuthenticationError()
-    user, claims = await auth.authenticate(credentials.credentials)
-    return AuthContext(user, claims)
+KnowledgeServiceDep = Annotated[KnowledgeService, Depends(get_knowledge_service)]
 
 
-async def get_current_user(
-    context: Annotated[AuthContext, Depends(get_auth_context)],
-) -> User:
-    return context.user
+def get_handoff_service(
+    session: DbSessionDep,
+    llm: Annotated[LLMProvider, Depends(get_llm)],
+    commerce: CommerceDep,
+    settings: SettingsDep,
+) -> HandoffService:
+    return HandoffService(session, llm, commerce, settings)
 
 
-AuthContextDep = Annotated[AuthContext, Depends(get_auth_context)]
-CurrentUserDep = Annotated[User, Depends(get_current_user)]
+HandoffServiceDep = Annotated[HandoffService, Depends(get_handoff_service)]
 
 # --- rate limiting ------------------------------------------------------------
 
@@ -279,17 +281,6 @@ async def _enforce(settings: Settings, redis: RedisClient, key: str, limit: int)
     result = await RateLimiter(redis.client).hit(key, limit=limit, window_seconds=60)
     if not result.allowed:
         raise RateLimitedError(headers={"Retry-After": str(result.retry_after_seconds)})
-
-
-def rate_limit(scope: str) -> Callable[..., Awaitable[None]]:
-    """Per-IP limit for unauthenticated endpoints (AUTH_RATE_LIMIT_PER_MINUTE)."""
-
-    async def dependency(request: Request, settings: SettingsDep, redis: RedisDep) -> None:
-        await _enforce(
-            settings, redis, f"{scope}:{client_ip(request)}", settings.auth_rate_limit_per_minute
-        )
-
-    return dependency
 
 
 def user_rate_limit(scope: str) -> Callable[..., Awaitable[None]]:
@@ -317,8 +308,7 @@ def get_realtime_deps(
     registry: ToolRegistryDep,
     audio_store: AudioStoreDep,
     session_factory: Annotated[SessionFactory, Depends(get_session_factory)],
-    tokens: Annotated[TokenService, Depends(get_token_service)],
-    passwords: Annotated[PasswordHasher, Depends(get_password_hasher)],
+    commerce: CommerceDep,
 ) -> RealtimeDeps:
     return RealtimeDeps(
         settings=settings,
@@ -331,8 +321,7 @@ def get_realtime_deps(
         audio_store=audio_store,
         session_factory=session_factory,
         redis=redis,
-        tokens=tokens,
-        passwords=passwords,
+        commerce=commerce,
     )
 
 

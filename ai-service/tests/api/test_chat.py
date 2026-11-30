@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.redis import RedisClient
 from app.models.conversation import Conversation, Message
-from tests.conftest import _client_for, build_app, register_and_login
+from tests.conftest import _client_for, as_shopper, build_app
 from tests.fakes import DEFAULT_REPLY, FakeLLM
 
 API = "/api/v1"
@@ -28,7 +28,7 @@ async def test_requires_auth(db_client: httpx.AsyncClient) -> None:
 async def test_first_message_creates_conversation_and_persists_turn(
     db_client: httpx.AsyncClient, fake_llm: FakeLLM
 ) -> None:
-    headers = await register_and_login(db_client, display_name="Asha")
+    headers = as_shopper(db_client, display_name="Asha")
     response = await db_client.post(f"{API}/chat", json={"message": HINGLISH}, headers=headers)
 
     assert response.status_code == 200, response.text
@@ -58,7 +58,7 @@ async def test_follow_up_includes_previous_turns(
 ) -> None:
     llm = FakeLLM(["Arre, don't stress yaar. Paths, or progress?", "Backend helps AI. Let's plan."])
     async for client in _client_for(build_app(infra_settings, db_session, redis_client, llm)):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         first = (
             await client.post(f"{API}/chat", json={"message": HINGLISH}, headers=headers)
         ).json()
@@ -82,7 +82,7 @@ async def test_ai_failure_returns_503_and_saves_nothing(
 ) -> None:
     llm = FakeLLM(fail=True)
     async for client in _client_for(build_app(infra_settings, db_session, redis_client, llm)):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         response = await client.post(f"{API}/chat", json={"message": "hello"}, headers=headers)
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "ai_unavailable"
@@ -93,8 +93,8 @@ async def test_ai_failure_returns_503_and_saves_nothing(
 async def test_cannot_post_into_someone_elses_conversation(
     db_client: httpx.AsyncClient, fake_llm: FakeLLM
 ) -> None:
-    owner = await register_and_login(db_client, "owner@example.com")
-    intruder = await register_and_login(db_client, "intruder@example.com")
+    owner = as_shopper(db_client, "owner@example.com")
+    intruder = as_shopper(db_client, "intruder@example.com")
     cid = (await db_client.post(f"{API}/chat", json={"message": "secret"}, headers=owner)).json()[
         "conversation"
     ]["id"]
@@ -107,12 +107,12 @@ async def test_cannot_post_into_someone_elses_conversation(
 
 @pytest.mark.parametrize("body", [{"message": ""}, {"message": "x" * 8001}, {"text": "hi"}])
 async def test_invalid_chat_requests(db_client: httpx.AsyncClient, body: dict) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     assert (await db_client.post(f"{API}/chat", json=body, headers=headers)).status_code == 422
 
 
 async def test_unknown_conversation_id(db_client: httpx.AsyncClient) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     response = await db_client.post(
         f"{API}/chat", json={"conversation_id": str(uuid.uuid4()), "message": "hi"}, headers=headers
     )
@@ -124,7 +124,7 @@ async def test_chat_is_rate_limited_per_user(
 ) -> None:
     settings = infra_settings.model_copy(update={"chat_rate_limit_per_minute": 2})
     async for client in _client_for(build_app(settings, db_session, redis_client)):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         codes = [
             (await client.post(f"{API}/chat", json={"message": "hi"}, headers=headers)).status_code
             for _ in range(3)
@@ -149,7 +149,7 @@ def _parse_sse(raw: str) -> list[tuple[str, dict]]:
 async def test_stream_emits_start_deltas_done_and_persists(
     db_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     response = await db_client.post(f"{API}/chat/stream", json={"message": "hi"}, headers=headers)
 
     assert response.status_code == 200
@@ -171,7 +171,7 @@ async def test_stream_failure_emits_error_and_saves_nothing(
 ) -> None:
     llm = FakeLLM(fail_after_deltas=2)
     async for client in _client_for(build_app(infra_settings, db_session, redis_client, llm)):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         response = await client.post(f"{API}/chat/stream", json={"message": "hi"}, headers=headers)
     events = _parse_sse(response.text)
     assert [n for n, _ in events] == ["start", "delta", "delta", "error"]
@@ -180,7 +180,7 @@ async def test_stream_failure_emits_error_and_saves_nothing(
 
 
 async def test_stream_unknown_conversation_is_plain_404(db_client: httpx.AsyncClient) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     response = await db_client.post(
         f"{API}/chat/stream",
         json={"conversation_id": str(uuid.uuid4()), "message": "hi"},

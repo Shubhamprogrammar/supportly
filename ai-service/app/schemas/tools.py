@@ -23,6 +23,8 @@ class ToolActionResponse(BaseModel):
     status: ToolExecutionStatus
     error_code: str | None = None
     confirmation: PendingConfirmationResponse | None = None
+    # A card to show the shopper (order status, products, sources...). See tools/base.py.
+    display: dict[str, Any] | None = None
 
     @classmethod
     def from_activity(cls, activity: ToolActivity) -> "ToolActionResponse":
@@ -37,6 +39,7 @@ class ToolActionResponse(BaseModel):
             )
             if c
             else None,
+            display=activity.display,
         )
 
 

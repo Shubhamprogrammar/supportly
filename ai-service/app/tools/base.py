@@ -4,6 +4,10 @@ A tool declares a Pydantic ``Args`` model. That one model produces the strict JS
 schema the LLM sees *and* validates every call on the backend. The LLM's arguments
 are never trusted, and tools can only reach the authenticated user's own data
 through ``ToolContext``.
+
+A tool's result goes to the model. It may also include a ``display`` key: a small,
+safe card for the shopper's screen (an order's status, product suggestions). The
+executor moves it out of the model's result and onto the activity sent to clients.
 """
 
 import uuid
@@ -14,6 +18,7 @@ from typing import Any, ClassVar
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.commerce.context import ShopperContext
 from app.core.config import Settings
 from app.models.user import User, UserProfile
 
@@ -34,10 +39,17 @@ class ToolContext:
     # Confirmations requested during this turn. They can't be approved in the same turn:
     # the user must see the question and answer it in a later message.
     created_confirmations: set[uuid.UUID] = field(default_factory=set)
+    # Store, shopper and the store's API. None only in tests of store-independent tools.
+    shopper: ShopperContext | None = None
 
     @property
     def timezone(self) -> str:
-        return self.profile.timezone
+        return self.shopper.store.timezone if self.shopper else self.profile.timezone
+
+    def require_shopper(self) -> ShopperContext:
+        if self.shopper is None:
+            raise ToolError("unavailable", "Store information isn't available right now.")
+        return self.shopper
 
     async def rollback(self) -> None:
         """Discard a failed tool's partial work.
@@ -51,7 +63,7 @@ class ToolContext:
         await self.session.refresh(self.profile)
 
 
-class ToolError(Exception):
+class ToolError(Exception):  # noqa: N818 (an expected outcome, not a bug)
     """A failure the model may relay to the user (message must be safe to show)."""
 
     def __init__(self, code: str, message: str) -> None:

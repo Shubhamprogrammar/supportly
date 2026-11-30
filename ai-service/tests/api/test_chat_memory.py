@@ -9,8 +9,8 @@ from app.core.config import Settings
 from app.core.redis import RedisClient
 from app.models.enums import MemoryCategory
 from app.models.memory import Memory
-from tests.conftest import _client_for, build_app, register_and_login
-from tests.fakes import FakeEmbeddings, FakeLLM
+from tests.conftest import _client_for, as_shopper, build_app
+from tests.fakes import FakeCommerce, FakeEmbeddings, FakeLLM, make_store
 
 API = "/api/v1"
 
@@ -28,7 +28,7 @@ def _op(content: str, **kw) -> dict:
 async def test_remembered_fact_is_recalled_in_a_new_conversation(
     db_client: httpx.AsyncClient, fake_llm: FakeLLM, task_runner: InlineTaskRunner
 ) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     fake_llm._json_replies.append(  # noqa: SLF001 - queue the extraction result
         {"operations": [_op("User's sister Priya's birthday is 5 June", importance=5)]}
     )
@@ -50,7 +50,7 @@ async def test_remembered_fact_is_recalled_in_a_new_conversation(
         f"{API}/chat", json={"message": "When is Priya's birthday again?"}, headers=headers
     )
     instructions = fake_llm.requests[-1].instructions
-    assert "<user_memories>" in instructions
+    assert "<shopper_memories>" in instructions
     assert "User's sister Priya's birthday is 5 June" in instructions
 
 
@@ -58,18 +58,22 @@ async def test_memory_disabled_means_no_recall_and_no_extraction(
     infra_settings: Settings, db_session: AsyncSession, redis_client: RedisClient
 ) -> None:
     llm, embeddings, runner = FakeLLM(), FakeEmbeddings(), InlineTaskRunner()
+    commerce = FakeCommerce(make_store(memory_enabled=False))  # the store switched memory off
     app = build_app(
-        infra_settings, db_session, redis_client, llm, embeddings=embeddings, runner=runner
+        infra_settings,
+        db_session,
+        redis_client,
+        llm,
+        embeddings=embeddings,
+        runner=runner,
+        commerce=commerce,
     )
     async for client in _client_for(app):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         await client.post(
             f"{API}/memories",
             json={"content": "User's name is Rohan", "importance": 5},
             headers=headers,
-        )
-        await client.patch(
-            f"{API}/users/me/preferences", json={"memory_enabled": False}, headers=headers
         )
         embeddings.calls.clear()
         await client.post(
@@ -77,7 +81,7 @@ async def test_memory_disabled_means_no_recall_and_no_extraction(
         )
         await runner.run_pending()
     instructions = llm.requests[-1].instructions
-    assert "turned long-term memory off" in instructions
+    assert "Long-term memory is off" in instructions
     assert "Rohan" not in instructions
     assert embeddings.calls == []  # not even embedded
     assert llm.json_requests == []  # no extraction
@@ -89,9 +93,9 @@ async def test_global_kill_switch_disables_memory(
     llm = FakeLLM()
     settings = infra_settings.model_copy(update={"memory_enabled": False})
     async for client in _client_for(build_app(settings, db_session, redis_client, llm)):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         await client.post(f"{API}/chat", json={"message": "hello there friend"}, headers=headers)
-    assert "turned long-term memory off" in llm.requests[-1].instructions
+    assert "Long-term memory is off" in llm.requests[-1].instructions
 
 
 async def test_chat_still_works_when_embeddings_are_down(
@@ -106,7 +110,7 @@ async def test_chat_still_works_when_embeddings_are_down(
         runner=runner,
     )
     async for client in _client_for(app):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         response = await client.post(
             f"{API}/chat", json={"message": "I'm preparing for my GATE exam"}, headers=headers
         )
@@ -131,7 +135,7 @@ async def test_long_conversation_gets_summarised_and_summary_is_used(
     async for client in _client_for(
         build_app(settings, db_session, redis_client, llm, runner=runner)
     ):
-        headers = await register_and_login(client)
+        headers = as_shopper(client)
         cid = None
         for i in range(4):  # 8 messages; 4 fall outside the 4-message window
             body = {
@@ -163,7 +167,7 @@ async def test_long_conversation_gets_summarised_and_summary_is_used(
 async def test_extracted_facts_survive_conversation_deletion(
     db_client: httpx.AsyncClient, fake_llm: FakeLLM, task_runner: InlineTaskRunner
 ) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     fake_llm._json_replies.append({"operations": [_op("User works as a backend developer")]})  # noqa: SLF001
     cid = (
         await db_client.post(

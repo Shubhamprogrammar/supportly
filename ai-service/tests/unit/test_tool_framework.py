@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import BaseModel
 
-from app.tools.base import ToolError
+from app.tools.base import ToolArgs, ToolError
 from app.tools.confirmations import is_affirmative
 from app.tools.defaults import build_registry
 from app.tools.schema import strict_json_schema
@@ -24,7 +24,7 @@ def _walk(node):
 
 def test_every_registered_tool_has_a_strict_compatible_schema() -> None:
     registry = build_registry(make_settings(), FakeEmbeddings(), FakeWebSearch())
-    assert len(registry) == 14
+    assert len(registry) == 12
     for spec in registry.specs():
         for node in _walk(spec.parameters):
             if node.get("type") == "object":
@@ -36,10 +36,13 @@ def test_every_registered_tool_has_a_strict_compatible_schema() -> None:
 
 def test_property_named_title_survives_schema_cleaning() -> None:
     """Regression: 'title' is a JSON-Schema keyword *and* a common field name."""
-    registry = build_registry(make_settings(), FakeEmbeddings(), None)
-    create = next(s for s in registry.specs() if s.name == "create_reminder")
-    assert "title" in create.parameters["properties"]
-    assert "title" in create.parameters["required"]
+
+    class Args(ToolArgs):
+        title: str
+
+    schema = strict_json_schema(Args)
+    assert "title" in schema["properties"]
+    assert schema["required"] == ["title"]
 
 
 def test_nested_models_are_rejected() -> None:
@@ -58,9 +61,9 @@ def test_registry_honours_configuration() -> None:
     assert "search_web" not in names  # no provider → not offered
     assert "confirm_pending_action" in names
     disabled = build_registry(
-        make_settings(tools_disabled=["delete_task", "create_task"]), FakeEmbeddings(), None
+        make_settings(tools_disabled=["cancel_order", "start_return"]), FakeEmbeddings(), None
     ).names()
-    assert "delete_task" not in disabled and "create_task" not in disabled
+    assert "cancel_order" not in disabled and "start_return" not in disabled
     assert len(build_registry(make_settings(tools_enabled=False), FakeEmbeddings(), None)) == 0
 
 

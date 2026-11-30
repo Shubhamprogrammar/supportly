@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from app.audio.audio_utils import OutputAudioFormat
 from app.audio.streaming import StreamInputFormat
 from app.schemas.chat import MAX_MESSAGE_CHARS
-from app.schemas.users import VoiceName
+from app.schemas.common import VoiceName
 
 
 class _ClientMessage(BaseModel):

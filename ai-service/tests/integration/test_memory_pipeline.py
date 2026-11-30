@@ -18,7 +18,7 @@ EMB = FakeEmbeddings()
 
 
 async def _user(session: AsyncSession, email: str) -> User:
-    user = User(email=email, password_hash="x")
+    user = User(store_id="store_test", external_id=email.replace("@", "_at_"))
     user.profile, user.preferences = UserProfile(), UserPreferences()
     session.add(user)
     await session.commit()  # savepoint release: still rolled back after the test

@@ -17,8 +17,8 @@ from app.core.config import Settings
 from app.core.redis import RedisClient
 from app.models.conversation import Message
 from app.models.enums import MessageRole
-from tests.conftest import build_app, register_and_login
-from tests.fakes import FakeLLM, FakeSTT, FakeTTS, fake_wav
+from tests.conftest import as_shopper, build_app
+from tests.fakes import FakeCommerce, FakeLLM, FakeSTT, FakeTTS, fake_wav
 
 WS = "http://test/api/v1/ws/voice"
 LONG = "Arre yaar sun. " + " ".join(f"Sentence number {i} goes here." for i in range(40))
@@ -33,9 +33,11 @@ async def _clients(app) -> AsyncIterator[httpx.AsyncClient]:
         yield c
 
 
-async def _token(client: httpx.AsyncClient, email: str = "voice@example.com") -> str:
-    headers = await register_and_login(client, email, timezone="Asia/Kolkata")
-    return headers["Authorization"].removeprefix("Bearer ")
+async def _token(client: httpx.AsyncClient, email: str = "voice@example.com") -> dict:
+    """Act as this shopper: Node's headers go on every request and WebSocket handshake."""
+    headers = as_shopper(client, email)
+    client.headers.update(headers)
+    return headers
 
 
 async def _events(ws, until: set[str] = TERMINAL, limit: int = 500) -> list[tuple[str, object]]:
@@ -66,8 +68,9 @@ def _types(events) -> list[str]:
     return [t for t, _ in events]
 
 
-async def _start(ws, token: str, **config) -> dict:
-    await ws.send_json({"type": "session.start", "token": token, "input_format": "wav", **config})
+async def _start(ws, token: dict, **config) -> dict:
+    del token  # authentication is on the handshake (see _token)
+    await ws.send_json({"type": "session.start", "input_format": "wav", **config})
     ready = await ws.receive_json()
     assert ready["type"] == "session.ready", ready
     return ready
@@ -189,8 +192,7 @@ async def test_multiple_turns_share_the_conversation(ws_app) -> None:
 
 async def test_header_auth_and_existing_conversation(ws_app) -> None:
     async with _clients(ws_app()) as client:
-        token = await _token(client)
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = await _token(client)
         cid = (await client.post("/api/v1/conversations", json={}, headers=headers)).json()["id"]
         async with aconnect_ws(f"{WS}/{cid}", client, headers=headers) as ws:
             await ws.send_json({"type": "session.start", "input_format": "wav"})
@@ -199,42 +201,50 @@ async def test_header_auth_and_existing_conversation(ws_app) -> None:
 
 
 @pytest.mark.parametrize(
-    ("first", "code"),
+    ("headers", "first", "code"),
     [
-        ({"type": "session.start", "token": "garbage"}, 4401),
-        ({"type": "session.start"}, 4401),
-        ({"type": "speech.start"}, 4400),
-        ({"type": "session.start", "token": "x", "input_format": "midi"}, 4400),
+        ({}, {"type": "session.start"}, 4401),  # no internal key
+        ({"X-Internal-Key": "wrong", "X-Store-Id": "s", "X-Customer-Id": "c"}, {}, 4401),
+        (None, {"type": "speech.start"}, 4400),
+        (None, {"type": "session.start", "input_format": "midi"}, 4400),
     ],
 )
-async def test_bad_handshake_is_rejected(ws_app, first: dict, code: int) -> None:
-    async with _clients(ws_app()) as client, aconnect_ws(f"{WS}/new", client) as ws:
-        await ws.send_json(first)
-        error = await ws.receive_json()
-        assert error["type"] == "error" and error["fatal"] is True
-        with pytest.raises(WebSocketDisconnect) as closed:
-            await ws.receive_text()
+async def test_bad_handshake_is_rejected(ws_app, headers, first: dict, code: int) -> None:
+    async with _clients(ws_app()) as client:
+        if headers is None:
+            await _token(client)
+        else:
+            client.headers.update(headers)
+        async with aconnect_ws(f"{WS}/new", client) as ws:
+            await _bad_handshake(ws, first, code)
+
+
+async def _bad_handshake(ws, first: dict, code: int) -> None:
+    await ws.send_json(first)
+    error = await ws.receive_json()
+    assert error["type"] == "error" and error["fatal"] is True
+    with pytest.raises(WebSocketDisconnect) as closed:
+        await ws.receive_text()
     assert closed.value.code == code
 
 
 async def test_auth_timeout(ws_app, infra_settings: Settings) -> None:
     settings = infra_settings.model_copy(update={"ws_auth_timeout_seconds": 0.2})
-    async with (
-        _clients(ws_app(settings=settings)) as client,
-        aconnect_ws(f"{WS}/new", client) as ws,
-    ):
-        assert (await ws.receive_json())["code"] == "auth_timeout"
-        assert await _expect_close(ws) == 4408
+    async with _clients(ws_app(settings=settings)) as client:
+        await _token(client)
+        async with aconnect_ws(f"{WS}/new", client) as ws:
+            assert (await ws.receive_json())["code"] == "auth_timeout"
+            assert await _expect_close(ws) == 4408
 
 
 async def test_someone_elses_conversation_is_not_found(ws_app) -> None:
     async with _clients(ws_app()) as client:
-        owner = await register_and_login(client, "owner@example.com")
+        owner = as_shopper(client, "owner@example.com")
         cid = (await client.post("/api/v1/conversations", json={}, headers=owner)).json()["id"]
-        intruder = await _token(client, "intruder@example.com")
+        await _token(client, "intruder@example.com")
 
         async with aconnect_ws(f"{WS}/{cid}", client) as ws:
-            await ws.send_json({"type": "session.start", "token": intruder})
+            await ws.send_json({"type": "session.start"})
             assert (await ws.receive_json())["code"] == "not_found"
             assert await _expect_close(ws) == 4404
 
@@ -250,7 +260,7 @@ async def test_concurrent_session_cap(ws_app, infra_settings: Settings) -> None:
         async with aconnect_ws(f"{WS}/new", client) as first:
             await _start(first, token)
             async with aconnect_ws(f"{WS}/new", client) as second:
-                await second.send_json({"type": "session.start", "token": token})
+                await second.send_json({"type": "session.start"})
                 error = await second.receive_json()
                 assert error["code"] == "too_many_sessions"
                 assert await _expect_close(second) == 4429
@@ -366,20 +376,14 @@ async def test_no_speech_is_reported(ws_app) -> None:
 
 async def test_tools_and_confirmation_over_websocket(ws_app) -> None:
     llm = FakeLLM()
-    async with _clients(ws_app(llm)) as client:
-        token = await _token(client)
-        headers = {"Authorization": f"Bearer {token}"}
-        rid = (
-            await client.post(
-                "/api/v1/reminders",
-                headers=headers,
-                json={"title": "Gym", "scheduled_at": "2030-01-01T09:00:00+05:30"},
-            )
-        ).json()["id"]
-        llm._replies += [[("delete_reminder", {"reminder_id": rid})], "Pakka delete karun?"]  # noqa: SLF001
+    commerce = FakeCommerce()
+    async with _clients(ws_app(llm, commerce=commerce)) as client:
+        token = await _token(client, "cust_1")
+        start_return = {"order_number": "1042", "reason": "Too small", "item_skus": None}
+        llm._replies += [[("start_return", start_return)], "Shall I start the return?"]  # noqa: SLF001
         async with aconnect_ws(f"{WS}/new", client) as ws:
             await _start(ws, token, text_only=True)
-            await ws.send_json({"type": "text.message", "text": "gym reminder hata do"})
+            await ws.send_json({"type": "text.message", "text": "1042 return karna hai"})
             events = await _events(ws)
             completed = next(p for t, p in events if t == "tool.completed")
             confirmation_id = completed["action"]["confirmation"]["confirmation_id"]
@@ -392,10 +396,9 @@ async def test_tools_and_confirmation_over_websocket(ws_app) -> None:
                 }
             )
             result = await ws.receive_json()
-        reminder = await client.get(f"/api/v1/reminders/{rid}", headers=headers)
     assert result["type"] == "confirmation.result"
     assert result["execution"]["status"] == "succeeded"
-    assert reminder.status_code == 404  # actually deleted
+    assert [r["returnNumber"] for r in commerce.returns] == ["R-1042"]  # actually created
 
 
 async def test_tts_failure_keeps_text_flowing(ws_app) -> None:
@@ -423,61 +426,15 @@ async def test_typed_text_in_spoken_session_gets_voice_style_reply(ws_app) -> No
     assert events[-1][1]["user_message"]["message_type"] == "text"
 
 
-# --- token lifetime, connection limits, frame sizes ----------------------------------
+# --- authentication, connection limits, frame sizes ----------------------------------
 
 
-async def test_session_closes_when_token_is_revoked(ws_app, monkeypatch) -> None:
-    """Logging out elsewhere ends an open voice session (no more paid calls on that token)."""
-    monkeypatch.setattr("app.api.websocket.voice.REVOCATION_CHECK_SECONDS", 0.05)
+async def test_unknown_store_is_rejected(ws_app) -> None:
     async with _clients(ws_app()) as client:
-        token = await _token(client)
+        client.headers.update(as_shopper(client, store_id="no_such_store"))
         async with aconnect_ws(f"{WS}/new", client) as ws:
-            await _start(ws, token)
-            logout = await client.post(
-                "/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}, json={}
-            )
-            assert logout.status_code == 204
-            closed = await ws.receive_json()
-            assert closed == {"type": "session.closed", "reason": "token_revoked"}
+            assert (await ws.receive_json())["code"] == "not_found"
             assert await _expect_close(ws) == 4401
-
-
-async def test_session_closes_when_token_expires(ws_app, monkeypatch) -> None:
-    from app.services.voice_session import SocketAuth
-
-    async with _clients(ws_app()) as client:
-        token = await _token(client)
-        async with aconnect_ws(f"{WS}/new", client) as ws:
-            await _start(ws, token)
-            monkeypatch.setattr(SocketAuth, "seconds_left", lambda self: -1.0)
-            # The receive already in progress delivers this ping; the next pass closes.
-            await ws.send_json({"type": "ping"})
-            assert (await ws.receive_json())["type"] == "pong"
-            closed = await ws.receive_json()
-            assert closed == {"type": "session.closed", "reason": "token_expired"}
-            assert await _expect_close(ws) == 4401
-
-
-async def test_auth_refresh_accepts_only_the_same_users_token(ws_app) -> None:
-    async with _clients(ws_app()) as client:
-        token = await _token(client)
-        other = await _token(client, "someone-else@example.com")
-        login = await client.post(  # the same user signs in again: a second valid token
-            "/api/v1/auth/login",
-            json={"email": "voice@example.com", "password": "a-good-password"},
-        )
-        fresh = login.json()["access_token"]
-        async with aconnect_ws(f"{WS}/new", client) as ws:
-            await _start(ws, token)
-            await ws.send_json({"type": "auth.refresh", "token": other})
-            assert (await ws.receive_json())["code"] == "unauthenticated"
-            await ws.send_json({"type": "auth.refresh", "token": "garbage"})
-            assert (await ws.receive_json())["code"] == "unauthenticated"
-            await ws.send_json({"type": "auth.refresh", "token": fresh})
-            refreshed = await ws.receive_json()
-            assert refreshed["type"] == "auth.refreshed" and refreshed["expires_at"]
-            await ws.send_json({"type": "ping"})  # session still open
-            assert (await ws.receive_json())["type"] == "pong"
 
 
 async def test_connection_attempts_are_rate_limited_per_ip(ws_app, infra_settings) -> None:
@@ -485,7 +442,7 @@ async def test_connection_attempts_are_rate_limited_per_ip(ws_app, infra_setting
     async with _clients(ws_app(settings=settings)) as client:
         for _ in range(2):
             async with aconnect_ws(f"{WS}/new", client) as ws:
-                await ws.send_json({"type": "session.start", "token": "garbage"})
+                await ws.send_json({"type": "session.start"})  # no internal key
                 assert await _expect_close(ws) == 4401
         async with aconnect_ws(f"{WS}/new", client) as ws:
             error = await ws.receive_json()
@@ -499,7 +456,7 @@ async def test_oversized_frames_are_rejected(ws_app, infra_settings) -> None:
         token = await _token(client)
         # Pre-auth: a huge first frame isn't parsed.
         async with aconnect_ws(f"{WS}/new", client) as ws:
-            await ws.send_text(json.dumps({"type": "session.start", "token": "x" * 20_000}))
+            await ws.send_text(json.dumps({"type": "session.start", "pad": "x" * 20_000}))
             assert (await ws.receive_json())["code"] == "protocol_error"
             assert await _expect_close(ws) == 4400
         async with aconnect_ws(f"{WS}/new", client) as ws:

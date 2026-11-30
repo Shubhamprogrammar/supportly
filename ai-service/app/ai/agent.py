@@ -1,4 +1,4 @@
-"""Companion agent: turns one user message (plus context) into a model request and reply.
+"""Support agent: turns one user message (plus context) into a model request and reply.
 
 Kept free of HTTP and persistence concerns; ``ChatService`` loads data and saves
 results. Tool calls are delegated to a ``ToolRunner`` (the backend executor), so the
@@ -29,36 +29,40 @@ from app.ai.llm import (
 )
 from app.ai.personality import get_personality
 from app.ai.prompts import PromptInputs, UserContext, build_system_prompt
+from app.commerce.models import StoreConfig
 from app.core.config import Settings
 from app.core.exceptions import AIUnavailableError
 from app.models.conversation import Message
 from app.models.enums import Language
 from app.models.user import UserPreferences, UserProfile
 
-CAPABILITIES = (
-    "have natural conversations about anything: the user's day, feelings, plans and ideas",
-    "give guidance on careers, learning, goals and productivity",
-    "answer general-knowledge questions from what you already know",
-    "remember what was said earlier in this conversation",
-)
-MEMORY_CAPABILITY = "remember important things the user shares, across conversations"
+CAPABILITIES = ("remember what was said earlier in this conversation",)
+MEMORY_CAPABILITY = "remember the shopper's past issues and preferences across conversations"
 # Capability descriptions for tool groups, keyed by a tool that signals the group.
 TOOL_CAPABILITIES = {
-    "create_reminder": "save, list, change and delete reminders (they appear in the user's "
-    "reminder list)",
-    "create_task": "manage the user's personal to-do list",
-    "update_preferences": "change their app settings (voice, speech speed, language, memory)",
-    "find_memories": "look up or forget specific things you remember about them",
-    "search_web": "search the web for current information",
+    "search_knowledge_base": "answer questions about the store's policies, shipping, returns "
+    "and FAQs from the store's own documents",
+    "search_products": "find products and check their current price and stock",
+    "get_order_status": "look up the shopper's orders, delivery status and tracking (once "
+    "they're verified)",
+    "check_return_eligibility": "check whether an order can be returned",
+    "start_return": "start a return request (with the shopper's confirmation)",
+    "cancel_order": "cancel an order that hasn't shipped (with the shopper's confirmation)",
+    "handoff_to_human": "hand the chat to a person on the support team",
+    "find_memories": "look up or forget specific things you remember about the shopper",
+    "search_web": "search the web for current public information",
 }
 UNAVAILABLE = (
-    "ring alarms, send notifications, make calls, send messages, or act outside this app",
+    "give refunds, discounts, coupons or compensation yourself, or make policy exceptions",
+    "change prices, delivery addresses or payment details",
+    "send emails or text messages, or make phone calls",
 )
-NO_REMINDERS = "set reminders or manage tasks"
-NO_BROWSING = "browse the internet or look up live information (news, weather, prices)"
-MEMORY_OFF_LIMITATION = (
-    "remember things between separate conversations (the user turned long-term memory off)"
-)
+NO_RETURNS = "start returns in this chat"
+NO_CANCELLATIONS = "cancel orders in this chat"
+NO_HANDOFF = "transfer the chat to a person"
+MEMORY_OFF_LIMITATION = "remember things between separate conversations"
+# Used only when a turn has no store configuration (tests, scripts).
+DEFAULT_STORE = StoreConfig(store_id="default", store_name="the store")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +78,8 @@ class CompanionTurn:
     memories: Sequence[str] = ()
     tools: Sequence[ToolSpec] = ()
     pending_confirmations: Sequence[str] = ()
+    store: StoreConfig | None = None
+    verified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,15 +140,17 @@ class CompanionAgent:
             max_messages=self._settings.chat_context_max_messages,
             max_chars=self._settings.chat_context_max_chars,
         )
+        store = turn.store or DEFAULT_STORE
         instructions = build_system_prompt(
             PromptInputs(
-                personality=get_personality(turn.preferences.personality),
-                companion_name=self._settings.companion_name,
+                personality=get_personality(store.tone),
+                store=store,
                 user=UserContext(
                     display_name=turn.profile.display_name,
                     preferred_language=turn.profile.preferred_language,
-                    timezone=turn.profile.timezone,
-                    local_time=_local_time(turn.profile.timezone, now),
+                    timezone=store.timezone,
+                    local_time=_local_time(store.timezone, now),
+                    verified=turn.verified,
                 ),
                 detected_language=detected,
                 conversation_summary=turn.conversation_summary,
@@ -239,10 +247,13 @@ def _capabilities(turn: CompanionTurn) -> tuple[tuple[str, ...], tuple[str, ...]
         can.append(MEMORY_CAPABILITY)
     can += [text for tool, text in TOOL_CAPABILITIES.items() if tool in names]
     cannot = [*UNAVAILABLE]
-    if "create_reminder" not in names:
-        cannot.append(NO_REMINDERS)
-    if "search_web" not in names:
-        cannot.append(NO_BROWSING)
+    if "start_return" not in names:
+        cannot.append(NO_RETURNS)
+    if "cancel_order" not in names:
+        cannot.append(NO_CANCELLATIONS)
+    if "handoff_to_human" not in names:
+        email = turn.store.support_email if turn.store else None
+        cannot.append(NO_HANDOFF + (f" (the shopper can email {email})" if email else ""))
     if not turn.memory_enabled:
         cannot.append(MEMORY_OFF_LIMITATION)
     return tuple(can), tuple(cannot)

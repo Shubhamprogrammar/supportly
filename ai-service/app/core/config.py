@@ -28,7 +28,7 @@ class Settings(BaseSettings):
 
     # --- Application ---
     app_env: Environment = Environment.DEVELOPMENT
-    app_name: str = "Personal AI Companion"
+    app_name: str = "AI Support Service"
     app_version: str = "0.1.0"
     api_v1_prefix: str = "/api/v1"
     log_level: str = "INFO"
@@ -37,6 +37,16 @@ class Settings(BaseSettings):
     cors_origins: list[str] = Field(default_factory=list)
     # Host header allow-list (e.g. ["api.example.com"]). Empty disables the check.
     trusted_hosts: list[str] = Field(default_factory=list)
+
+    # --- Internal API (the Node backend is the only caller) ---
+    # Node sends this in X-Internal-Key on every request. Generate with:
+    #   python -c "import secrets; print(secrets.token_urlsafe(48))"
+    internal_service_key: SecretStr = Field(..., min_length=32)
+    # Node's internal API, which this service calls for store data (orders, products...).
+    commerce_api_url: str = "http://localhost:4000/internal"
+    commerce_api_key: SecretStr | None = None
+    commerce_timeout_seconds: float = Field(default=10.0, gt=0)
+    store_config_cache_seconds: float = Field(default=60.0, ge=0)
 
     # --- Database ---
     database_url: str
@@ -94,8 +104,15 @@ class Settings(BaseSettings):
     # Deleted after this many days by the maintenance job; unset keeps them forever.
     tool_execution_retention_days: int | None = Field(default=90, ge=1)
 
-    # Developer test page for voice at /voice-test. Never served in production.
-    test_ui_enabled: bool = True
+    # --- Knowledge base (RAG over store documents) ---
+    kb_max_upload_mb: int = Field(default=10, ge=1, le=50)
+    kb_max_document_chars: int = Field(default=400_000, ge=1_000)
+    kb_chunk_tokens: int = Field(default=450, ge=100, le=2000)
+    kb_chunk_overlap_tokens: int = Field(default=60, ge=0, le=500)
+    kb_search_limit: int = Field(default=5, ge=1, le=20)
+    # Chunks further than this (cosine distance) only count if keyword search also finds them.
+    kb_max_distance: float = Field(default=0.75, gt=0, le=2)
+    kb_fetch_timeout_seconds: float = Field(default=15.0, gt=0)
 
     # --- Maintenance (scripts/maintenance.py --loop) ---
     maintenance_interval_minutes: int = Field(default=360, ge=5)
@@ -138,23 +155,13 @@ class Settings(BaseSettings):
     )
     audio_storage_path: str = "audio_storage"
 
-    # --- Companion ---
-    companion_name: str = Field(default="Mira", min_length=1, max_length=40)
+    # --- Assistant ---
     chat_context_max_messages: int = Field(default=30, ge=2, le=200)
     chat_context_max_chars: int = Field(default=24_000, ge=1_000)
     chat_rate_limit_per_minute: int = Field(default=20, ge=1)
 
-    # --- Auth ---
-    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = "HS256"
-    access_token_expire_minutes: int = Field(default=30, ge=1)
-    refresh_token_expire_days: int = Field(default=7, ge=1)
-
-    # --- Rate limiting (Redis fixed window, per client IP) ---
+    # --- Rate limiting (Redis fixed window) ---
     rate_limit_enabled: bool = True
-    auth_rate_limit_per_minute: int = Field(default=10, ge=1)
-    # Per-account lock after repeated wrong passwords (any IP).
-    login_max_failures: int = Field(default=10, ge=1)
-    login_lockout_minutes: int = Field(default=15, ge=1)
 
     # --- Memory / audio ---
     memory_enabled: bool = True
@@ -241,6 +248,8 @@ class Settings(BaseSettings):
             for name in ("chat", "stt", "tts", "embedding"):
                 if not getattr(self, f"openai_{name}_model"):
                     warnings.append(f"OPENAI_{name.upper()}_MODEL is not set")
+        if self.commerce_api_key is None:
+            warnings.append("COMMERCE_API_KEY is not set: store tools can't reach the backend")
         if self.is_production and not self.trusted_hosts:
             warnings.append("TRUSTED_HOSTS is empty: Host headers are not validated")
         return warnings

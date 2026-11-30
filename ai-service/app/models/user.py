@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -10,12 +10,18 @@ from app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin, str_enum
 
 
 class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    __tablename__ = "users"
-    __table_args__ = (CheckConstraint("email = lower(email)", name="email_lowercase"),)
+    """A store's shopper, as known to the AI service.
 
-    # Always stored lower-cased (normalised in the schema layer); unique index below.
-    email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    There are no logins here: the Node backend authenticates people and calls this
+    service with a store id and its own customer id. The first request for a new
+    (store, customer) pair creates the row, with a profile and preferences.
+    """
+
+    __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("store_id", "external_id", name="uq_users_store_customer"),)
+
+    store_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     # lazy="raise": async code must load relations explicitly (no hidden IO).
@@ -49,7 +55,7 @@ class UserPreferences(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False
     )
     personality: Mapped[PersonalityStyle] = mapped_column(
-        str_enum(PersonalityStyle), default=PersonalityStyle.WARM_FRIEND, nullable=False
+        str_enum(PersonalityStyle), default=PersonalityStyle.FRIENDLY, nullable=False
     )
     # None => use the server default voice (OPENAI_TTS_VOICE).
     voice: Mapped[str | None] = mapped_column(String(32))

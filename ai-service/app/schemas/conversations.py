@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.models.enums import ConversationStatus, MessageRole, MessageType
 from app.schemas.common import ORMResponse, StrictRequest
@@ -41,6 +41,20 @@ class MessageResponse(ORMResponse):
     content: str
     message_type: MessageType
     created_at: datetime
+    # Model, token usage and tools for assistant messages; "author" for appended ones.
+    metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="message_metadata")
+
+
+class AppendedMessage(StrictRequest):
+    """A message that happened outside the AI (e.g. while a support agent had the chat)."""
+
+    role: MessageRole
+    author: Literal["customer", "agent", "system"]
+    content: Annotated[str, StringConstraints(min_length=1, max_length=8000)]
+
+
+class AppendMessagesRequest(StrictRequest):
+    messages: Annotated[list[AppendedMessage], Field(min_length=1, max_length=200)]
 
 
 class ConversationPage(BaseModel):

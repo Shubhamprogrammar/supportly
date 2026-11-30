@@ -2,7 +2,7 @@ import uuid
 
 import httpx
 
-from tests.conftest import register_and_login
+from tests.conftest import as_shopper
 
 API = "/api/v1"
 
@@ -13,7 +13,7 @@ async def test_requires_auth(db_client: httpx.AsyncClient) -> None:
 
 
 async def test_create_get_update_delete(db_client: httpx.AsyncClient) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
 
     created = await db_client.post(
         f"{API}/conversations", json={"title": "Career"}, headers=headers
@@ -41,7 +41,7 @@ async def test_create_get_update_delete(db_client: httpx.AsyncClient) -> None:
 
 
 async def test_status_cannot_be_null(db_client: httpx.AsyncClient) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     cid = (await db_client.post(f"{API}/conversations", json={}, headers=headers)).json()["id"]
     response = await db_client.patch(
         f"{API}/conversations/{cid}", json={"status": None}, headers=headers
@@ -50,7 +50,7 @@ async def test_status_cannot_be_null(db_client: httpx.AsyncClient) -> None:
 
 
 async def test_list_pagination_and_status_filter(db_client: httpx.AsyncClient) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     ids = [
         (
             await db_client.post(f"{API}/conversations", json={"title": f"c{i}"}, headers=headers)
@@ -75,8 +75,8 @@ async def test_list_pagination_and_status_filter(db_client: httpx.AsyncClient) -
 
 
 async def test_other_users_conversations_are_invisible(db_client: httpx.AsyncClient) -> None:
-    owner = await register_and_login(db_client, "owner@example.com")
-    intruder = await register_and_login(db_client, "intruder@example.com")
+    owner = as_shopper(db_client, "owner@example.com")
+    intruder = as_shopper(db_client, "intruder@example.com")
     cid = (
         await db_client.post(f"{API}/conversations", json={"title": "private"}, headers=owner)
     ).json()["id"]
@@ -93,7 +93,7 @@ async def test_other_users_conversations_are_invisible(db_client: httpx.AsyncCli
 
 
 async def test_unknown_conversation_is_404(db_client: httpx.AsyncClient) -> None:
-    headers = await register_and_login(db_client)
+    headers = as_shopper(db_client)
     response = await db_client.get(f"{API}/conversations/{uuid.uuid4()}", headers=headers)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"

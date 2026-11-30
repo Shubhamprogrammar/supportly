@@ -7,7 +7,7 @@ from app.models.conversation import Message
 from app.models.enums import Language, MessageRole, PersonalityStyle
 from app.models.user import UserPreferences, UserProfile
 from tests.conftest import make_settings
-from tests.fakes import FakeLLM
+from tests.fakes import FakeLLM, make_store
 
 
 def _turn(
@@ -18,26 +18,29 @@ def _turn(
         profile=UserProfile(
             display_name="Asha", preferred_language=Language.AUTO, timezone="Asia/Kolkata"
         ),
-        preferences=UserPreferences(personality=PersonalityStyle.WARM_FRIEND),
+        preferences=UserPreferences(personality=PersonalityStyle.FRIENDLY),
         history=[
-            Message(role=MessageRole.USER, content="Hi Mira"),
-            Message(role=MessageRole.ASSISTANT, content="Hey! How's your day going?"),
+            Message(role=MessageRole.USER, content="Hi Ria"),
+            Message(role=MessageRole.ASSISTANT, content="Hi! How can I help with your order?"),
         ],
         user_text=text,
+        store=make_store(),
     )
 
 
 def test_prepare_builds_request_with_history_and_hints() -> None:
-    agent = CompanionAgent(FakeLLM(), make_settings(companion_name="Mira"))
+    agent = CompanionAgent(FakeLLM(), make_settings())
     prepared = agent.prepare(_turn(uuid.uuid4()), now=datetime(2026, 11, 24, 16, tzinfo=UTC))
 
     assert prepared.detected_language is Language.HINGLISH
     assert [m.content for m in prepared.request.messages] == [
-        "Hi Mira",
-        "Hey! How's your day going?",
+        "Hi Ria",
+        "Hi! How can I help with your order?",
         "Yaar mujhe samajh nahi aa raha kya karu",
     ]
-    assert "You are Mira" in prepared.request.instructions
+    assert "You are Ria, the customer support assistant for Acme Shoes" in (
+        prepared.request.instructions
+    )
     assert "21:30" in prepared.request.instructions  # 16:00 UTC in Asia/Kolkata
     assert "remember things between separate conversations" in prepared.request.instructions
 
@@ -62,13 +65,12 @@ async def test_reply_delegates_to_llm() -> None:
 def test_capabilities_follow_memory_setting() -> None:
     agent = CompanionAgent(FakeLLM(), make_settings())
     on = agent.prepare(_with(_turn(uuid.uuid4()), True))
-    assert "You can: remember important things the user shares" in on.request.instructions
+    assert "You can: remember the shopper's past issues" in on.request.instructions
     assert "User's name is Asha" in on.request.instructions
 
     off = agent.prepare(_with(_turn(uuid.uuid4()), False))
-    assert (
-        "You cannot (yet): remember things between separate conversations"
-        in off.request.instructions
+    assert "You cannot: remember things between separate conversations" in (
+        off.request.instructions
     )
 
 
@@ -104,3 +106,9 @@ def test_voice_keeps_hindi_when_user_prefers_hindi() -> None:
     prepared = agent.prepare(turn)
     assert prepared.detected_language is Language.HINDI
     assert "never in Devanagari" not in prepared.request.instructions
+
+
+def test_without_store_a_neutral_default_is_used() -> None:
+    agent = CompanionAgent(FakeLLM(), make_settings())
+    prepared = agent.prepare(replace(_turn(uuid.uuid4()), store=None))
+    assert "customer support assistant for the store" in prepared.request.instructions

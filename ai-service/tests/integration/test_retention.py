@@ -9,7 +9,7 @@ from app.services.conversations import ConversationService
 
 
 async def _user(session: AsyncSession, email: str, retention_days: int | None) -> User:
-    user = User(email=email, password_hash="x")
+    user = User(store_id="store_test", external_id=email.replace("@", "_at_"))
     user.profile = UserProfile()
     user.preferences = UserPreferences(conversation_retention_days=retention_days)
     session.add(user)

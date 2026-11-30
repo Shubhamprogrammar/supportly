@@ -4,7 +4,7 @@ A tool that needs confirmation is *not* run when the model calls it. Instead a
 ToolExecution in status AWAITING_CONFIRMATION records the validated arguments and a
 human-readable summary. It is executed only when:
 
-* the user approves it via the API (POST /tools/confirmations/{id}/approve), or
+* the shopper presses "confirm" in the widget (POST /tools/confirmations/{id}/approve), or
 * the model calls ``confirm_pending_action`` **and** the user's own current message
   is a short, explicit affirmative ("yes", "haan kar do", "हाँ" ...) **and** the
   confirmation was requested in an *earlier* turn. The model cannot approve on its own:
@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.commerce.client import CommerceError
 from app.core.audit import audit_event
 from app.core.config import Settings
 from app.core.exceptions import AppError, ConflictError, NotFoundError
@@ -117,13 +118,14 @@ class ConfirmationService:
         try:
             args = tool.Args.model_validate(execution.input)
             output = await tool.run(ctx, args)
-        except (ToolError, AppError, ValidationError) as exc:
+        except (ToolError, AppError, CommerceError, ValidationError) as exc:
             await ctx.rollback()
             execution = await self._session.get(ToolExecution, execution_id)
             execution.status = ToolExecutionStatus.FAILED
             execution.error_code = getattr(exc, "code", "invalid_arguments")
             execution.output = {"error": getattr(exc, "message", "Invalid arguments.")}
         else:
+            output.pop("display", None)  # cards are for the live turn only
             execution.status = ToolExecutionStatus.SUCCEEDED
             execution.output = output
         await self._session.commit()

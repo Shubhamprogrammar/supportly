@@ -104,7 +104,10 @@ class VoiceService:
             voice=resolved_voice,
             speed=speed if speed is not None else preferences.speech_speed,
             format=audio_format,
-            instructions=get_personality(preferences.personality).voice_instructions or None,
+            instructions=get_personality(
+                self._chat.shopper.store.tone if self._chat.shopper else preferences.personality
+            ).voice_instructions
+            or None,
         )
 
     async def synthesize_stream(self, request: SpeechRequest) -> AsyncIterator[bytes]:

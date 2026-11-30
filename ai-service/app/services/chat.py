@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.agent import AgentReply, CompanionAgent, CompanionTurn, PreparedTurn, ToolFinished
 from app.ai.agent import ToolStarted as AgentToolStarted
 from app.ai.llm import TextDelta
+from app.commerce.context import ShopperContext
 from app.core.config import Settings
 from app.core.exceptions import AppError, NotFoundError
 from app.models.conversation import Conversation, Message
@@ -110,15 +111,27 @@ class ChatService:
         settings: Settings,
         memory: MemoryCoordinator | None = None,
         tools: ToolRegistry | None = None,
+        shopper: ShopperContext | None = None,
     ) -> None:
         self._session = session
+        self._shopper = shopper
         self._agent = agent
         self._settings = settings
         self._memory = memory
         self._tools = tools if tools is not None and len(tools) else None
+        # The tools this store has switched on (offered to the model and executable).
+        self._turn_tools = (
+            self._tools.for_store(shopper.store if shopper else None)
+            if self._tools is not None
+            else None
+        )
         self._users = UserRepository(session)
         self._conversations = ConversationRepository(session)
         self._messages = MessageRepository(session)
+
+    @property
+    def shopper(self) -> ShopperContext | None:
+        return self._shopper
 
     async def send(
         self,
@@ -211,7 +224,11 @@ class ChatService:
             if self._tools is not None:
                 pending = await self._pending_confirmations(user, conversation.id, profile)
 
-        memory_enabled = self._memory is not None and self._memory.enabled_for(preferences)
+        memory_enabled = (
+            self._memory is not None
+            and self._memory.enabled_for(preferences)
+            and (self._shopper is None or self._shopper.store.memory_enabled)
+        )
         recalled = await self._memory.recall(user.id, text) if memory_enabled else []  # type: ignore[union-attr]
         prepared = self._agent.prepare(
             CompanionTurn(
@@ -226,8 +243,10 @@ class ChatService:
                 else message_type is MessageType.VOICE,
                 memory_enabled=memory_enabled,
                 memories=[m.content for m in recalled],
-                tools=self._tools.specs() if self._tools is not None else (),
+                tools=self._turn_tools.specs() if self._turn_tools is not None else (),
                 pending_confirmations=pending,
+                store=self._shopper.store if self._shopper else None,
+                verified=self._shopper.principal.verified if self._shopper else False,
             )
         )
         # End the read transaction so no pooled connection is held during the model call.
@@ -255,7 +274,7 @@ class ChatService:
         ]
 
     def _executor(self, user: User, text: str, loaded: TurnHandle) -> ToolExecutor | None:
-        if self._tools is None:
+        if self._turn_tools is None:
             return None
 
         async def ensure_conversation() -> None:
@@ -275,9 +294,10 @@ class ChatService:
             conversation_id=loaded.conversation_id,
             user_message=text,
             now=datetime.now(UTC),
+            shopper=self._shopper,
         )
         return ToolExecutor(
-            self._tools, ctx, ensure_conversation=ensure_conversation, settings=self._settings
+            self._turn_tools, ctx, ensure_conversation=ensure_conversation, settings=self._settings
         )
 
     async def _save(

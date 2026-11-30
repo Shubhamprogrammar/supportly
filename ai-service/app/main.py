@@ -10,10 +10,10 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.ai.client import OpenAIResponsesLLM, build_openai_client
 from app.api.router import api_router
-from app.api.routes import test_ui
 from app.audio.storage import build_audio_store
 from app.audio.stt import OpenAISpeechToText
 from app.audio.tts import OpenAITextToSpeech
+from app.commerce.client import HttpCommerceClient
 from app.core.background import BackgroundTaskRunner
 from app.core.config import Settings, get_settings
 from app.core.database import Database
@@ -25,7 +25,6 @@ from app.core.middleware import (
     SecurityHeadersMiddleware,
 )
 from app.core.redis import RedisClient
-from app.core.security import PasswordHasher, TokenService
 from app.memory.embeddings import OpenAIEmbeddings
 from app.tools.defaults import build_registry
 from app.tools.web_search import build_web_search
@@ -51,6 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.task_runner.drain()  # let in-flight memory jobs finish
             if openai_client is not None:
                 await openai_client.close()
+            await app.state.commerce.close()
             await app.state.redis.close()
             await app.state.database.dispose()
             logger.info("application stopped")
@@ -66,15 +66,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app.state.settings = settings
-    app.state.password_hasher = PasswordHasher()
-    app.state.token_service = TokenService(settings)
+    app.state.commerce = HttpCommerceClient(settings)
     openai_client = build_openai_client(settings)
     app.state.llm = OpenAIResponsesLLM(openai_client, settings)
     app.state.stt = OpenAISpeechToText(openai_client, settings)
     app.state.tts = OpenAITextToSpeech(openai_client, settings)
     app.state.embeddings = OpenAIEmbeddings(openai_client, settings)
     app.state.tool_registry = build_registry(
-        settings, app.state.embeddings, build_web_search(settings, openai_client)
+        settings, app.state.embeddings, build_web_search(settings, openai_client), app.state.llm
     )
     app.state.audio_store = build_audio_store(
         settings.audio_retention_enabled, settings.audio_storage_path
@@ -85,7 +84,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         BodySizeLimitMiddleware,
         default_limit=1024 * 1024,
-        limits={f"{settings.api_v1_prefix}/voice": settings.max_audio_size_bytes + 64 * 1024},
+        limits={
+            f"{settings.api_v1_prefix}/voice": settings.max_audio_size_bytes + 64 * 1024,
+            f"{settings.api_v1_prefix}/knowledge/documents": settings.kb_max_upload_mb * 1024 * 1024
+            + 64 * 1024,
+        },
     )
     # Middleware added later wraps what came before, so CORS sits outside the size limit:
     # its 413s still carry CORS headers, and browsers can read them.
@@ -106,8 +109,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(RequestContextMiddleware)  # outermost: every response gets an ID
     register_exception_handlers(app)
     app.include_router(api_router, prefix=settings.api_v1_prefix)
-    if settings.test_ui_enabled and not settings.is_production:
-        app.include_router(test_ui.router)  # /voice-test: a dev tool, not a frontend
     return app
 
 

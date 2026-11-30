@@ -217,3 +217,141 @@ class FakeWebSearch:
 def tool_results(request) -> list[dict]:
     """Decoded tool outputs the model was given in this request (all rounds)."""
     return [_json.loads(r.output) for rnd in request.tool_rounds for r in rnd.results]
+
+
+# --- store backend (the Node internal API) --------------------------------------------
+
+from app.commerce.client import CommerceError  # noqa: E402
+from app.commerce.models import StoreConfig  # noqa: E402
+
+TEST_STORE_ID = "store_test"
+
+
+def make_store(**overrides: Any) -> StoreConfig:
+    values: dict[str, Any] = {
+        "store_id": TEST_STORE_ID,
+        "store_name": "Acme Shoes",
+        "assistant_name": "Ria",
+        "support_email": "help@acme.test",
+        "allowed_actions": frozenset({"returns", "cancellations"}),
+    }
+    values.update(overrides)
+    return StoreConfig(**values)
+
+
+class FakeCommerce:
+    """In-memory stand-in for the Node backend's internal API. Records every call.
+
+    Orders are keyed by order number and belong to ``owner`` (a customer id); asking
+    for someone else's order is "not found", and ``unverified`` customers get
+    ``verification_required``, the way Node answers.
+    """
+
+    def __init__(self, store: StoreConfig | None = None) -> None:
+        self.store = store or make_store()
+        self.calls: list[tuple[str, tuple, dict]] = []
+        self.unverified: set[str] = set()
+        self.products: list[dict[str, Any]] = [
+            {
+                "id": "p1",
+                "title": "Trail Runner X",
+                "sku": "TRX-9",
+                "price": 2499,
+                "currency": "INR",
+                "inStock": True,
+                "stock": 12,
+                "url": "https://acme.test/p/trx",
+                "imageUrl": None,
+            }
+        ]
+        self.orders: dict[str, dict[str, Any]] = {
+            "1042": {
+                "owner": "cust_1",
+                "orderNumber": "1042",
+                "status": "shipped",
+                "total": 2499,
+                "currency": "INR",
+                "items": [{"sku": "TRX-9", "title": "Trail Runner X", "quantity": 1}],
+                "canCancel": False,
+                "fulfillment": {"carrier": "BlueDart", "trackingNumber": "BD123"},
+            },
+            "1043": {
+                "owner": "cust_1",
+                "orderNumber": "1043",
+                "status": "pending",
+                "total": 999,
+                "currency": "INR",
+                "items": [],
+                "canCancel": True,
+            },
+        }
+        self.handoffs: list[dict[str, Any]] = []
+        self.returns: list[dict[str, Any]] = []
+        self.cancelled: list[str] = []
+
+    def _record(self, name: str, *args: Any, **kwargs: Any) -> None:
+        self.calls.append((name, args, kwargs))
+
+    def _order(self, store_id: str, customer_id: str, number: str) -> dict[str, Any]:
+        if customer_id in self.unverified:
+            raise CommerceError("verification_required", "Please verify your identity first.", 403)
+        order = self.orders.get(number)
+        if order is None or order["owner"] != customer_id or store_id != self.store.store_id:
+            raise CommerceError("not_found", "Order not found.", 404)
+        return {k: v for k, v in order.items() if k != "owner"}
+
+    async def store_config(self, store_id: str) -> StoreConfig:
+        self._record("store_config", store_id)
+        if store_id != self.store.store_id:
+            from app.core.exceptions import NotFoundError
+
+            raise NotFoundError("Store not found.")
+        return self.store
+
+    async def search_products(self, store_id, query, *, limit=5, max_price=None):
+        self._record("search_products", store_id, query, limit=limit, max_price=max_price)
+        return self.products[:limit]
+
+    async def list_orders(self, store_id, customer_id, *, limit=5):
+        self._record("list_orders", store_id, customer_id, limit=limit)
+        if customer_id in self.unverified:
+            raise CommerceError("verification_required", "Please verify your identity first.", 403)
+        return [
+            {k: v for k, v in o.items() if k != "owner"}
+            for o in self.orders.values()
+            if o["owner"] == customer_id
+        ][:limit]
+
+    async def get_order(self, store_id, customer_id, order_number):
+        self._record("get_order", store_id, customer_id, order_number)
+        return self._order(store_id, customer_id, order_number)
+
+    async def return_eligibility(self, store_id, customer_id, order_number):
+        self._record("return_eligibility", store_id, customer_id, order_number)
+        order = self._order(store_id, customer_id, order_number)
+        eligible = order["status"] in {"shipped", "delivered"}
+        return {
+            "eligible": eligible,
+            "reason": None if eligible else "Only delivered orders can be returned.",
+            "deadline": "2026-12-30",
+        }
+
+    async def create_return(
+        self, store_id, customer_id, order_number, *, reason, item_skus, conversation_id
+    ):
+        self._record("create_return", store_id, customer_id, order_number)
+        self._order(store_id, customer_id, order_number)
+        result = {"returnNumber": f"R-{order_number}", "status": "requested", "reason": reason}
+        self.returns.append({**result, "itemSkus": item_skus, "conversationId": conversation_id})
+        return result
+
+    async def cancel_order(self, store_id, customer_id, order_number, *, reason, conversation_id):
+        self._record("cancel_order", store_id, customer_id, order_number)
+        order = self._order(store_id, customer_id, order_number)
+        self.cancelled.append(order_number)
+        return {**order, "status": "cancelled", "canCancel": False}
+
+    async def create_handoff(self, store_id, payload):
+        self._record("create_handoff", store_id)
+        self.handoffs.append(payload)
+        return {"ticketId": "t1", "ticketNumber": 101 + len(self.handoffs) - 1}

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.commerce.context import ShopperContext
 from app.core.config import Settings
 from app.core.exceptions import NotFoundError
 from app.models.enums import ToolExecutionStatus
@@ -19,8 +20,15 @@ from app.tools.registry import ToolRegistry
 
 
 class ToolActionService:
-    def __init__(self, session: AsyncSession, registry: ToolRegistry, settings: Settings) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        registry: ToolRegistry,
+        settings: Settings,
+        shopper: ShopperContext | None = None,
+    ) -> None:
         self._session = session
+        self._shopper = shopper
         self._registry = registry
         self._settings = settings
         self._confirmations = ConfirmationService(session, registry, settings)
@@ -62,6 +70,7 @@ class ToolActionService:
             conversation_id=execution.conversation_id,
             user_message="",
             now=datetime.now(UTC),
+            shopper=self._shopper,
         )
         return await self._confirmations.approve(ctx, execution_id)
 

@@ -24,7 +24,6 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
 from typing import Any
 
 from redis.exceptions import RedisError
@@ -39,17 +38,17 @@ from app.audio.storage import AudioStore
 from app.audio.streaming import SentenceChunker, UtteranceBuffer
 from app.audio.stt import SpeechToTextProvider, Transcript
 from app.audio.tts import SpeechRequest, TextToSpeechProvider
+from app.commerce.client import CommerceClient
+from app.commerce.context import ShopperContext
 from app.core.background import TaskRunner
 from app.core.config import Settings
 from app.core.exceptions import AppError, NoSpeechError, NotFoundError, RateLimitedError
 from app.core.rate_limit import RateLimiter
 from app.core.redis import RedisClient
-from app.core.security import PasswordHasher, TokenService
 from app.memory.embeddings import EmbeddingProvider
 from app.models.enums import Language, MessageType
 from app.models.user import User, UserProfile
 from app.repositories.conversations import ConversationRepository
-from app.repositories.revoked_tokens import RevokedAccessTokenStore
 from app.schemas.conversations import ConversationResponse, MessageResponse
 from app.schemas.realtime import (
     ConfirmationRespond,
@@ -61,7 +60,6 @@ from app.schemas.realtime import (
     TextMessage,
 )
 from app.schemas.tools import ToolActionResponse, ToolExecutionResponse
-from app.services.auth import AuthService
 from app.services.chat import (
     ChatService,
     ChatTurnResult,
@@ -95,26 +93,8 @@ class TurnServices:
     actions: ToolActionService
 
 
-@dataclass(slots=True)
-class SocketAuth:
-    """The access token a WebSocket session runs under.
-
-    Checked once at ``session.start`` and then kept honest for the session's lifetime:
-    the session closes when the token expires or is revoked (logout), unless the
-    client hands over a fresh one with ``auth.refresh``.
-    """
-
-    user_id: uuid.UUID
-    jti: str
-    expires_at: datetime
-    checked_at: float = field(default_factory=time.monotonic)
-
-    def seconds_left(self) -> float:
-        return (self.expires_at - datetime.now(UTC)).total_seconds()
-
-
-# How often an open session re-checks the access-token deny-list (catches logout).
-REVOCATION_CHECK_SECONDS = 15.0
+# How often an open session renews its lease on a per-shopper session slot.
+SLOT_RENEW_SECONDS = 15.0
 
 
 @dataclass(frozen=True)
@@ -131,33 +111,12 @@ class RealtimeDeps:
     audio_store: AudioStore
     session_factory: SessionFactory
     redis: RedisClient
-    tokens: TokenService
-    passwords: PasswordHasher
-
-    async def authenticate(self, token: str) -> SocketAuth:
-        async with self.session_factory() as session:
-            auth = AuthService(
-                session,
-                self.settings,
-                self.tokens,
-                self.passwords,
-                RevokedAccessTokenStore(self.redis.client),
-            )
-            user, claims = await auth.authenticate(token)
-            return SocketAuth(user.id, claims.jti, claims.expires_at)
-
-    async def token_revoked(self, auth: SocketAuth) -> bool:
-        """Re-check the deny-list for an open session. Fails open on Redis errors:
-        the token was verified at connect time and the session ends at its expiry."""
-        auth.checked_at = time.monotonic()
-        try:
-            return await RevokedAccessTokenStore(self.redis.client).is_revoked(auth.jti)
-        except RedisError:
-            logger.warning("token revocation check unavailable (Redis error)")
-            return False
+    commerce: CommerceClient
 
     @asynccontextmanager
-    async def services(self, user_id: uuid.UUID) -> AsyncIterator[TurnServices]:
+    async def services(
+        self, user_id: uuid.UUID, shopper: ShopperContext | None
+    ) -> AsyncIterator[TurnServices]:
         async with self.session_factory() as session:
             user = await session.get(User, user_id)
             if user is None or not user.is_active:
@@ -175,10 +134,15 @@ class RealtimeDeps:
                 self.settings,
                 memory,
                 self.registry,
+                shopper,
             )
             voice = VoiceService(session, chat, self.stt, self.tts, self.audio_store, self.settings)
             yield TurnServices(
-                session, user, chat, voice, ToolActionService(session, self.registry, self.settings)
+                session,
+                user,
+                chat,
+                voice,
+                ToolActionService(session, self.registry, self.settings, shopper),
             )
 
 
@@ -239,11 +203,13 @@ class VoiceSession:
         user_id: uuid.UUID,
         conversation_id: uuid.UUID | None,
         config: SessionStart,
+        shopper: ShopperContext | None = None,
     ) -> None:
         self.id = uuid.uuid4().hex
         self._send = sender
         self._deps = deps
         self._user_id = user_id
+        self._shopper = shopper
         self.conversation_id = conversation_id
         self._config = config
         self._output = OutputAudioFormat(config.output_format)
@@ -371,7 +337,7 @@ class VoiceSession:
         )
         speaker: asyncio.Task[None] | None = None
         try:
-            async with self._deps.services(self._user_id) as svc:
+            async with self._deps.services(self._user_id, self._shopper) as svc:
                 await self._rate_limit()
                 state.user_text = (
                     text if text is not None else await self._transcribe(audio, state, svc)
@@ -567,7 +533,7 @@ class VoiceSession:
         saved_text = "".join(state.partial).strip()
         if state.handle is not None and state.user_text:
             try:
-                async with self._deps.services(self._user_id) as svc:
+                async with self._deps.services(self._user_id, self._shopper) as svc:
                     result = await svc.chat.save_interrupted(
                         svc.user,
                         state.user_text,
@@ -595,7 +561,7 @@ class VoiceSession:
 
     async def _confirm(self, message: ConfirmationRespond) -> None:
         try:
-            async with self._deps.services(self._user_id) as svc:
+            async with self._deps.services(self._user_id, self._shopper) as svc:
                 if message.decision == "approve":
                     execution = await svc.actions.approve(svc.user, message.confirmation_id)
                 else:
