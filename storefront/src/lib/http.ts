@@ -20,3 +20,16 @@ export function isSameOrigin(request: Request): boolean {
 export function seeOther(request: Request, path: string): NextResponse {
   return NextResponse.redirect(new URL(path, siteOrigin(request)), 303);
 }
+
+/** Where to go after signing in: only local paths ("/orders/1003"), never another site. */
+export function safeNext(next: unknown): string {
+  return typeof next === "string" && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/account";
+}
+
+/** A local path with a query string (empty values left out). */
+export function withQuery(path: string, params: Record<string, string | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) search.set(k, v);
+  const text = search.toString();
+  return text ? `${path}?${text}` : path;
+}

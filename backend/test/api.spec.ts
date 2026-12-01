@@ -4,6 +4,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createPasswordHasher } from '../src/auth/password.js';
 import { createContext } from '../src/context.js';
+import { hmacHex } from '../src/common/crypto.js';
 import { createDatabase } from '../src/db/database.js';
 
 /**
@@ -257,6 +258,39 @@ describe('store features behind the services', () => {
     const customer = await request(app).get(`/internal/stores/${storeId}/customers/nope/orders`).set(key);
     expect(customer.status).toBe(404);
     expect(customer.body.error.message).toBe('Customer not found.');
+  });
+});
+
+describe('widget sessions with a signed-in identity', () => {
+  async function storeKeys() {
+    const owner = await signUp();
+    const created = await owner.agent.post('/stores').set('Origin', ORIGIN).send({ name: 'Widget Shop' });
+    const store = await owner.agent.get(`/stores/${created.body.id}`);
+    return { widgetKey: store.body.widgetKey as string, secret: store.body.identitySecret as string };
+  }
+  const identity = (secret: string, email: string) => ({ email, hash: hmacHex(secret, email) });
+  const session = (body: object) => request(app).post('/v1/widget/session').send(body);
+
+  it("keeps each email's chat apart, and moves a guest chat into the account that signs in", async () => {
+    const { widgetKey, secret } = await storeKeys();
+    const a = `a-${randomUUID()}@test.dev`;
+    const b = `b-${randomUUID()}@test.dev`;
+
+    // A guest signs in as A: the same customer, now verified.
+    const guest = await session({ widgetKey });
+    const asA = await session({ widgetKey, token: guest.body.token, identity: identity(secret, a) });
+    expect(asA.status).toBe(200);
+    expect(asA.body.customer).toMatchObject({ id: guest.body.customer.id, verified: true });
+
+    // B signs in on the same browser (A's token still stored): B gets a new customer, A is untouched.
+    const asB = await session({ widgetKey, token: asA.body.token, identity: identity(secret, b) });
+    expect(asB.body.customer.id).not.toBe(asA.body.customer.id);
+    expect(asB.body.customer.verified).toBe(true);
+    const againA = await session({ widgetKey, identity: identity(secret, a) });
+    expect(againA.body.customer.id).toBe(asA.body.customer.id);
+
+    // A wrong signature is refused.
+    expect((await session({ widgetKey, identity: { email: a, hash: '0'.repeat(64) } })).status).toBe(401);
   });
 });
 

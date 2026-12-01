@@ -16,16 +16,24 @@ the part of a merchant's site and shows how a store integrates Supportly:
   from Integrations → Live order lookup, with the base URL `http://localhost:3001/api/supportly`.
   (This demo has no database, so they read from the Store API; a real store reads its own.)
 
-Shoppers have no passwords: placing an order signs you in (a signed cookie), and you can sign
-in again with your email and one of your order numbers.
+**Shopper accounts** use email + password, stored in the storefront's own Postgres
+(`DATABASE_URL`; tables `shoppers` and `shopper_tokens` are created on first use, passwords are
+hashed with scrypt). Creating an account emails a confirmation link over SMTP (`SMTP_URL`), and
+the account exists only once it's opened, so nobody can claim an email they don't own and see
+its orders. "Forgot your password?" emails a one-hour reset link. Checkout needs a signed-in
+account, and orders placed earlier with the same email show up in it. The session itself is a
+signed cookie (`SESSION_SECRET`). Without `SMTP_URL` in development, the emails (and their links)
+are printed to the `npm run dev` output.
 
 ```bash
-cp .env.example .env.local   # fill in the Store API key, identity secret and a session secret
+cp .env.example .env.local   # fill in the Store API key, identity secret, session secret, DB and SMTP
+docker compose up -d storefront-db   # from the repo root: the accounts database
 npm install
 npm run dev                  # http://localhost:3001
 npm run lint && npm run typecheck && npm run build
 ```
 
 `src/lib/store-api.ts` is the API client, `src/lib/session.ts` the shopper session,
+`src/lib/accounts.ts` sign-up / sign-in / password reset,
 `src/app/layout.tsx` the widget integration, and the form handlers are the `route.ts` files
 under `src/app/account` and `src/app/checkout`.

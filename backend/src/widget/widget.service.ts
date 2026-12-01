@@ -122,7 +122,11 @@ export function createWidgetService(
           .where(and(eq(customers.storeId, store.id), eq(customers.email, email), isNotNull(customers.emailVerifiedAt)))
           .orderBy(customers.createdAt)
           .limit(1);
-        customer = known ?? (await verifyCustomer(customer ?? (await newCustomer(store)), email, identity.name));
+        // A guest chat in this browser moves into the account. One that belongs to someone
+        // else (verified as another email) is left alone: a shared browser must not hand over
+        // their chat history, or rewrite their identity.
+        const guest = customer && !customer.emailVerifiedAt ? customer : undefined;
+        customer = known ?? (await verifyCustomer(guest ?? (await newCustomer(store)), email, identity.name));
       }
     }
 

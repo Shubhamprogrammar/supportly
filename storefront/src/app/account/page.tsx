@@ -1,6 +1,7 @@
-import { AlertCircle, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AuthCard, AuthField, AuthForm, FormError, FormNotice, one, type Search } from "@/components/auth-form";
 import { StatusBadge } from "@/components/status-badge";
 import { date, money } from "@/lib/format";
 import { currentShopper } from "@/lib/session";
@@ -8,49 +9,46 @@ import { storeApi } from "@/lib/store-api";
 
 export const metadata: Metadata = { title: "Your account" };
 
-type Search = Record<string, string | string[] | undefined>;
-const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? "";
-
 const ERRORS: Record<string, string> = {
-  not_found: "We couldn't find that order for that email. Check both and try again.",
-  invalid: "Enter your email and an order number.",
+  wrong: "That email and password don't match. Check both and try again.",
+  invalid: "Enter your email and password.",
+  exists: "That account is already set up. Sign in with your email and password.",
+  too_many: "Too many attempts. Wait a few minutes and try again.",
   failed: "We couldn't sign you in right now. Please try again.",
+};
+
+const NOTICES: Record<string, string> = {
+  welcome: "Your email is confirmed and your account is ready.",
+  password_changed: "Your password has been changed.",
 };
 
 export default async function Account({ searchParams }: { searchParams: Promise<Search> }) {
   const [params, shopper] = await Promise.all([searchParams, currentShopper()]);
-  const next = one(params.next);
+  const next = one(params, "next");
 
   if (!shopper) {
-    const error = ERRORS[one(params.error)];
     return (
-      <div className="mx-auto max-w-md px-5 py-16">
-        <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
-        <p className="mt-2 text-sm text-slate-600">Enter your email and any order number from a past order. New here? Placing an order signs you in.</p>
-        {error && (
-          <p role="alert" className="mt-5 flex items-start gap-2 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800 ring-1 ring-rose-200">
-            <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
-          </p>
-        )}
-        <form method="post" action="/account/sign-in" className="mt-6 space-y-4 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
+      <AuthCard
+        title="Sign in"
+        intro={<>New here? <Link href="/account/create" className="font-medium text-slate-900 underline underline-offset-2">Create an account</Link></>}
+      >
+        <FormError message={ERRORS[one(params, "error")]} />
+        <AuthForm action="/account/sign-in" submit="Sign in">
           <input type="hidden" name="next" value={next} />
-          <label className="block">
-            <span className="text-sm font-medium text-slate-700">Email</span>
-            <input name="email" type="email" required autoComplete="email" className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-slate-900" />
-          </label>
-          <label className="block">
-            <span className="text-sm font-medium text-slate-700">Order number</span>
-            <input name="orderNumber" required placeholder="e.g. 1003" className="mt-1 w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-slate-900" />
-          </label>
-          <button type="submit" className="w-full rounded-full bg-slate-900 px-6 py-3 text-sm font-semibold text-white hover:bg-slate-700">Sign in</button>
-        </form>
-      </div>
+          <AuthField label="Email" name="email" type="email" autoComplete="email" />
+          <AuthField label="Password" name="password" type="password" autoComplete="current-password" />
+          <p className="text-right text-sm">
+            <Link href="/account/forgot-password" className="text-slate-600 hover:text-slate-900">Forgot your password?</Link>
+          </p>
+        </AuthForm>
+      </AuthCard>
     );
   }
 
   const orders = await storeApi.orders(shopper.email);
   return (
     <div className="mx-auto max-w-3xl px-5 py-10">
+      {NOTICES[one(params, "notice")] && <div className="-mt-5 mb-6"><FormNotice message={NOTICES[one(params, "notice")]} /></div>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">{shopper.name ? `Hi, ${shopper.name.split(" ")[0]}` : "Your account"}</h1>

@@ -26,4 +26,11 @@ export const config = {
   sessionSecret: process.env.SESSION_SECRET ?? "",
   /** Checks that live order lookups really come from Supportly (docs/live-lookup.md). */
   lookupSecret: process.env.SUPPORTLY_LOOKUP_SECRET ?? "",
+  /** The storefront's own database: shopper accounts (email + password). */
+  databaseUrl: process.env.DATABASE_URL ?? "",
+  /** SMTP for account emails (verify email, reset password), e.g. smtps://user:pass@smtp.example.com:465. Unset: emails are logged. */
+  smtpUrl: process.env.SMTP_URL ?? "",
+  emailFrom: process.env.EMAIL_FROM ?? "Demo Shoes <no-reply@localhost>",
+  /** This site's public address, for links in emails. Unset: taken from the request. */
+  siteUrl: (process.env.SITE_URL ?? "").replace(/\/$/, ""),
 };

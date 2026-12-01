@@ -1,11 +1,13 @@
 import { CHECKOUT_FLASH_COOKIE, checkoutSchema } from "@/lib/checkout";
 import { isSameOrigin, seeOther } from "@/lib/http";
-import { signIn } from "@/lib/session";
+import { currentShopper } from "@/lib/session";
 import { StoreApiError, storeApi } from "@/lib/store-api";
 
-/** POST /checkout/place-order: the checkout form. Success signs the shopper in and shows the order. */
+/** POST /checkout/place-order: the checkout form, for a signed-in shopper. Success shows the order. */
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) return new Response("Forbidden", { status: 403 });
+  const shopper = await currentShopper();
+  if (!shopper) return seeOther(request, "/account?next=/checkout");
   const form = Object.fromEntries(await request.formData());
   const fields = Object.fromEntries(Object.entries(form).filter(([k, v]) => k !== "cart" && typeof v === "string")) as Record<string, string>;
 
@@ -24,13 +26,12 @@ export async function POST(request: Request) {
 
   try {
     const order = await storeApi.placeOrder({
-      customer: { email: input.email, name: input.name, ...(input.phone ? { phone: input.phone } : {}) },
+      customer: { email: shopper.email, name: input.name, ...(input.phone ? { phone: input.phone } : {}) },
       items: input.cart,
       shippingAddress: { name: input.name, line1: input.line1, city: input.city, ...(input.state ? { state: input.state } : {}), pincode: input.pincode, country: "IN" },
       paymentMethod: input.payment,
     });
     const response = seeOther(request, `/orders/${encodeURIComponent(order.orderNumber)}?placed=1`);
-    signIn(response, { email: input.email, name: input.name });
     response.cookies.delete(CHECKOUT_FLASH_COOKIE);
     return response;
   } catch (error) {

@@ -1,6 +1,7 @@
 import { AlertCircle } from "lucide-react";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { CheckoutSummary } from "@/components/checkout-summary";
 import { CHECKOUT_FLASH_COOKIE, type CheckoutFields } from "@/lib/checkout";
 import { currentShopper } from "@/lib/session";
@@ -42,6 +43,8 @@ function Field({ label, name, value, ...rest }: { label: string; name: keyof Che
 
 export default async function Checkout({ searchParams }: { searchParams: Promise<Search> }) {
   const [params, store, shopper, jar] = await Promise.all([searchParams, getStore(), currentShopper(), cookies()]);
+  // Orders belong to an account: sign in (or create one) first, then come back here.
+  if (!shopper) redirect("/account?next=/checkout");
   let saved: Partial<CheckoutFields> = {};
   try {
     saved = JSON.parse(jar.get(CHECKOUT_FLASH_COOKIE)?.value ?? "{}") as Partial<CheckoutFields>;
@@ -64,9 +67,12 @@ export default async function Checkout({ searchParams }: { searchParams: Promise
           <fieldset className="space-y-4 rounded-2xl bg-white p-6 shadow-sm ring-1 ring-slate-200">
             <legend className="sr-only">Contact</legend>
             <h2 className="font-semibold">Contact</h2>
-            <Field label="Full name" name="name" value={value("name") ?? shopper?.name} required autoComplete="name" />
+            <Field label="Full name" name="name" value={value("name") ?? shopper.name} required autoComplete="name" />
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Email" name="email" type="email" value={value("email") ?? shopper?.email} required autoComplete="email" />
+              <label className="block">
+                <span className="text-sm font-medium text-slate-700">Email</span>
+                <input value={shopper.email} readOnly aria-readonly className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-600 outline-none" />
+              </label>
               <Field label="Mobile (optional)" name="phone" value={value("phone")} inputMode="numeric" autoComplete="tel-national" placeholder="98XXXXXXXX" />
             </div>
           </fieldset>

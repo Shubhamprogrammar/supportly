@@ -4,7 +4,8 @@
 #   docker compose up -d                  → AI service + its Postgres/Redis, backend Postgres
 #   cd backend && npm run dev             (http://localhost:4000)
 #   cd frontend && npm run dev            (http://localhost:3000)
-#   cd storefront && npm run dev          (http://localhost:3001, the demo shop that uses it)
+#   cd storefront && npm run dev          (http://localhost:3001, the demo shop that uses it;
+#                                          its accounts database is the storefront-db service)
 #
 # Everything in containers:
 #   DOCKER_COMMERCE_API_URL=http://backend:4000/internal docker compose --profile app up -d --build
@@ -28,6 +29,23 @@ services:
       - backend-pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d support"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # The demo storefront's own database: shopper accounts (email + password).
+  storefront-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: storefront
+    ports:
+      - "127.0.0.1:${STOREFRONT_POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - storefront-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d storefront"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -74,12 +92,19 @@ services:
       SUPPORTLY_API_URL: http://backend:4000
       # Loaded by the shopper's browser, so it must be the frontend's public address.
       SUPPORTLY_APP_URL: ${PUBLIC_APP_URL:-http://localhost:3000}
+      DATABASE_URL: postgresql://postgres:postgres@storefront-db:5432/storefront
+      SITE_URL: ${PUBLIC_STOREFRONT_URL:-http://localhost:3001}
     ports:
       - "127.0.0.1:${STOREFRONT_PORT:-3001}:3001"
     depends_on:
-      - backend
-      - frontend
+      storefront-db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+      frontend:
+        condition: service_started
     restart: unless-stopped
 
 volumes:
   backend-pgdata:
+  storefront-pgdata:

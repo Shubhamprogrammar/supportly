@@ -1,31 +1,39 @@
 import { z } from "zod";
-import { isSameOrigin, seeOther } from "@/lib/http";
+import { authenticate, emailField } from "@/lib/accounts";
+import { isSameOrigin, safeNext, seeOther, withQuery } from "@/lib/http";
+import { allow, clientIp } from "@/lib/rate-limit";
 import { signIn } from "@/lib/session";
-import { orNull, storeApi } from "@/lib/store-api";
 
 const schema = z.object({
-  email: z.email().max(320).transform((v) => v.trim().toLowerCase()),
-  orderNumber: z.string().trim().min(1).max(40).transform((v) => v.replace(/^#/, "")),
+  email: emailField,
+  password: z.string().min(1).max(128),
   next: z.string().max(200).optional(),
 });
 
-/** Only local paths ("/orders/1003"), never another site. */
-const safeNext = (next: string | undefined) => (next && next.startsWith("/") && !next.startsWith("//") && !next.includes("\\") ? next : "/account");
+const FIFTEEN_MINUTES = 15 * 60_000;
 
-/** POST /account/sign-in: email + one of that email's order numbers. */
+/** POST /account/sign-in: email + password. */
 export async function POST(request: Request) {
   if (!isSameOrigin(request)) return new Response("Forbidden", { status: 403 });
-  const parsed = schema.safeParse(Object.fromEntries(await request.formData()));
-  if (!parsed.success) return seeOther(request, "/account?error=invalid");
-  const { email, orderNumber, next } = parsed.data;
-  try {
-    const order = await orNull(storeApi.order(orderNumber, email));
-    if (!order) return seeOther(request, `/account?error=not_found${next ? `&next=${encodeURIComponent(next)}` : ""}`);
-  } catch (error) {
-    console.error("[sign-in] order lookup failed", error);
-    return seeOther(request, "/account?error=failed");
+  const form = Object.fromEntries(await request.formData());
+  const next = typeof form.next === "string" ? form.next : undefined;
+  const back = (error: string) => seeOther(request, withQuery("/account", { error, next }));
+
+  const parsed = schema.safeParse(form);
+  if (!parsed.success) return back("invalid");
+  const { email, password } = parsed.data;
+  if (!allow(`sign-in:ip:${clientIp(request)}`, 30, FIFTEEN_MINUTES) || !allow(`sign-in:email:${email}`, 10, FIFTEEN_MINUTES)) {
+    return back("too_many");
   }
-  const response = seeOther(request, safeNext(next));
-  signIn(response, { email, name: "" });
-  return response;
+
+  try {
+    const shopper = await authenticate(email, password);
+    if (!shopper) return back("wrong");
+    const response = seeOther(request, safeNext(next));
+    signIn(response, shopper);
+    return response;
+  } catch (error) {
+    console.error("[sign-in] failed", error);
+    return back("failed");
+  }
 }

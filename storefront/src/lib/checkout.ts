@@ -1,9 +1,8 @@
 import { z } from "zod";
 
-/** The checkout form, validated on the server. */
+/** The checkout form, validated on the server. The email is the signed-in account's. */
 export const checkoutSchema = z.object({
   name: z.string().trim().min(2, "Enter your full name").max(100),
-  email: z.email("Enter a valid email").max(320).transform((v) => v.toLowerCase()),
   phone: z.string().trim().regex(/^[6-9]\d{9}$/, "Enter a 10-digit mobile number").or(z.literal("")),
   line1: z.string().trim().min(5, "Enter your street address").max(200),
   city: z.string().trim().min(2, "Enter your city").max(80),

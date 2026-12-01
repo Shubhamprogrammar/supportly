@@ -5,9 +5,9 @@ import type { NextResponse } from "next/server";
 import { config } from "./config";
 
 /**
- * The shopper's session: no passwords and no database. A cookie holds their email and
- * name, signed with SESSION_SECRET (HMAC-SHA256), so it can't be forged or edited.
- * Placing an order signs you in; so does email + one of your order numbers.
+ * The shopper's session after signing in with email + password (see accounts.ts). A cookie
+ * holds their email and name, signed with SESSION_SECRET (HMAC-SHA256), so it can't be forged
+ * or edited.
  */
 export interface Shopper {
   email: string;
