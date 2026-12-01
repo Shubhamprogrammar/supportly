@@ -4,6 +4,8 @@ import { ShoppingBag } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { useStore } from "@/components/session";
 import { CopyButton } from "@/components/settings/common";
+import { LiveLookupCard } from "@/components/settings/live-lookup-card";
+import { StoreApiCard } from "@/components/settings/store-api-card";
 import { Badge, Button, Card, ErrorNote, Field, Input, PageHeader, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { date } from "@/lib/format";
@@ -42,7 +44,9 @@ export default function IntegrationsPage() {
   return (
     <div className="p-6 lg:p-8">
       <PageHeader title="Integrations" description="Bring your products and orders in automatically." />
-      <div className="max-w-3xl">
+      <div className="max-w-3xl space-y-6">
+        <StoreApiCard storeId={store.id} owner={owner} />
+        <LiveLookupCard storeId={store.id} owner={owner} />
         <Card title={<span className="flex items-center gap-2"><ShoppingBag className="size-4 text-emerald-600" /> Shopify</span>} description="Products and orders sync from your Shopify store; webhooks keep them up to date.">
           <ErrorNote error={error ?? action.error} className="mb-4" />
           {!data ? (

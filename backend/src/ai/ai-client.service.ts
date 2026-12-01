@@ -1,6 +1,6 @@
-import { HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { AppException } from '../common/http-error.filter.js';
+import { AppException } from '../http/errors.js';
 import { config } from '../config.js';
+import { createLogger } from '../http/logger.js';
 
 /** Who an AI call is for. Sent as headers; Python creates the shopper on first sight. */
 export interface AiShopper {
@@ -31,18 +31,17 @@ export interface AiToolAction {
  * customer). Python's errors come back as `{ error: { code, message } }` and are
  * re-thrown here with the same code, so the browser sees a meaningful error.
  */
-@Injectable()
-export class AiClient {
-  private readonly logger = new Logger(AiClient.name);
-  private readonly base = config().AI_SERVICE_URL.replace(/\/$/, '');
+export function createAiClient() {
+  const logger = createLogger('AiClient');
+  const base = config().AI_SERVICE_URL.replace(/\/$/, '');
 
-  storeHeaders(storeId: string): Record<string, string> {
+  function storeHeaders(storeId: string): Record<string, string> {
     return { 'X-Internal-Key': config().AI_SERVICE_KEY, 'X-Store-Id': storeId };
   }
 
-  shopperHeaders(s: AiShopper): Record<string, string> {
+  function shopperHeaders(s: AiShopper): Record<string, string> {
     const headers: Record<string, string> = {
-      ...this.storeHeaders(s.storeId),
+      ...storeHeaders(s.storeId),
       'X-Customer-Id': s.customerId,
       'X-Customer-Verified': s.verified ? 'true' : 'false',
     };
@@ -51,12 +50,12 @@ export class AiClient {
   }
 
   /** The WebSocket URL and handshake headers for a voice session (proxied by the widget gateway). */
-  voiceSocket(s: AiShopper, conversationId: string | null) {
-    const url = `${this.base.replace(/^http/, 'ws')}/ws/voice/${conversationId ?? 'new'}`;
-    return { url, headers: this.shopperHeaders(s) };
+  function voiceSocket(s: AiShopper, conversationId: string | null) {
+    const url = `${base.replace(/^http/, 'ws')}/ws/voice/${conversationId ?? 'new'}`;
+    return { url, headers: shopperHeaders(s) };
   }
 
-  private async request<T>(
+  async function request<T>(
     method: string,
     path: string,
     headers: Record<string, string>,
@@ -66,23 +65,23 @@ export class AiClient {
     const isForm = body instanceof FormData;
     let response: Response;
     try {
-      response = await fetch(`${this.base}${path}`, {
+      response = await fetch(`${base}${path}`, {
         method,
         headers: { ...headers, ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}) },
         body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      this.logger.warn(`AI service unreachable (${method} ${path}): ${(error as Error).message}`);
-      throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, 'ai_unavailable', 'The AI service is unavailable.');
+      logger.warn(`AI service unreachable (${method} ${path}): ${(error as Error).message}`);
+      throw new AppException(503, 'ai_unavailable', 'The AI service is unavailable.');
     }
     if (response.status === 204) return undefined as T;
     const text = await response.text();
     const data = text ? JSON.parse(text) : undefined;
     if (!response.ok) {
       const error = data?.error ?? {};
-      const status = response.status >= 500 ? HttpStatus.BAD_GATEWAY : response.status;
-      if (response.status >= 500) this.logger.warn(`AI service ${response.status} on ${method} ${path}`);
+      const status = response.status >= 500 ? 502 : response.status;
+      if (response.status >= 500) logger.warn(`AI service ${response.status} on ${method} ${path}`);
       throw new AppException(
         status,
         error.code ?? 'ai_error',
@@ -95,21 +94,21 @@ export class AiClient {
 
   // --- conversations ------------------------------------------------------------------
 
-  async createConversation(s: AiShopper): Promise<string> {
-    const body = await this.request<{ id: string }>('POST', '/conversations', this.shopperHeaders(s), {});
+  async function createConversation(s: AiShopper): Promise<string> {
+    const body = await request<{ id: string }>('POST', '/conversations', shopperHeaders(s), {});
     return body.id;
   }
 
-  async deleteConversation(s: AiShopper, conversationId: string): Promise<void> {
-    await this.request('DELETE', `/conversations/${conversationId}`, this.shopperHeaders(s)).catch(() => undefined);
+  async function deleteConversation(s: AiShopper, conversationId: string): Promise<void> {
+    await request('DELETE', `/conversations/${conversationId}`, shopperHeaders(s)).catch(() => undefined);
   }
 
-  appendMessages(
+  function appendMessages(
     s: AiShopper,
     conversationId: string,
     messages: Array<{ role: 'user' | 'assistant'; author: 'customer' | 'agent' | 'system'; content: string }>,
   ) {
-    return this.request('POST', `/conversations/${conversationId}/messages`, this.shopperHeaders(s), { messages });
+    return request('POST', `/conversations/${conversationId}/messages`, shopperHeaders(s), { messages });
   }
 
   /**
@@ -117,7 +116,7 @@ export class AiClient {
    * Errors before the stream starts are thrown; once streaming, they arrive as an
    * `error` event.
    */
-  async *chatStream(
+  async function* chatStream(
     s: AiShopper,
     conversationId: string,
     message: string,
@@ -125,21 +124,21 @@ export class AiClient {
   ): AsyncGenerator<AiStreamEvent> {
     let response: Response;
     try {
-      response = await fetch(`${this.base}/chat/stream`, {
+      response = await fetch(`${base}/chat/stream`, {
         method: 'POST',
-        headers: { ...this.shopperHeaders(s), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        headers: { ...shopperHeaders(s), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ conversation_id: conversationId, message }),
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(config().AI_TIMEOUT_MS * 2)])
           : AbortSignal.timeout(config().AI_TIMEOUT_MS * 2),
       });
     } catch {
-      throw new AppException(HttpStatus.SERVICE_UNAVAILABLE, 'ai_unavailable', 'The AI service is unavailable.');
+      throw new AppException(503, 'ai_unavailable', 'The AI service is unavailable.');
     }
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({}));
       throw new AppException(
-        response.status >= 500 ? HttpStatus.BAD_GATEWAY : response.status,
+        response.status >= 500 ? 502 : response.status,
         data?.error?.code ?? 'ai_error',
         data?.error?.message ?? 'The AI service could not reply.',
       );
@@ -149,16 +148,16 @@ export class AiClient {
 
   // --- confirmations, handoff, assist ---------------------------------------------------
 
-  decideConfirmation(s: AiShopper, confirmationId: string, decision: 'approve' | 'reject') {
-    return this.request<{ status: string; output: Record<string, unknown> | null; tool_name: string }>(
+  function decideConfirmation(s: AiShopper, confirmationId: string, decision: 'approve' | 'reject') {
+    return request<{ status: string; output: Record<string, unknown> | null; tool_name: string }>(
       'POST',
       `/tools/confirmations/${confirmationId}/${decision}`,
-      this.shopperHeaders(s),
+      shopperHeaders(s),
     );
   }
 
-  handoff(s: AiShopper, conversationId: string, reason: string, requestedBy: 'customer' | 'rule', priority = 'normal') {
-    return this.request<{ ticketId: string; ticketNumber: number }>('POST', '/assist/handoff', this.shopperHeaders(s), {
+  function handoff(s: AiShopper, conversationId: string, reason: string, requestedBy: 'customer' | 'rule', priority = 'normal') {
+    return request<{ ticketId: string; ticketNumber: number }>('POST', '/assist/handoff', shopperHeaders(s), {
       conversation_id: conversationId,
       reason,
       priority,
@@ -166,15 +165,15 @@ export class AiClient {
     });
   }
 
-  summary(s: AiShopper, conversationId: string, reason?: string) {
-    return this.request<Record<string, unknown>>('POST', '/assist/summary', this.shopperHeaders(s), {
+  function summary(s: AiShopper, conversationId: string, reason?: string) {
+    return request<Record<string, unknown>>('POST', '/assist/summary', shopperHeaders(s), {
       conversation_id: conversationId,
       ...(reason ? { reason } : {}),
     });
   }
 
-  suggestReply(s: AiShopper, conversationId: string, note?: string) {
-    return this.request<{ reply: string }>('POST', '/assist/suggest-reply', this.shopperHeaders(s), {
+  function suggestReply(s: AiShopper, conversationId: string, note?: string) {
+    return request<{ reply: string }>('POST', '/assist/suggest-reply', shopperHeaders(s), {
       conversation_id: conversationId,
       ...(note ? { note } : {}),
     });
@@ -182,74 +181,79 @@ export class AiClient {
 
   // --- memories (shown to agents in the customer panel) ---------------------------------
 
-  async memories(s: AiShopper): Promise<Array<{ id: string; content: string; category: string; created_at: string }>> {
-    const page = await this.request<{ items: any[] }>('GET', '/memories?limit=50', this.shopperHeaders(s)); // eslint-disable-line @typescript-eslint/no-explicit-any
+  async function memories(s: AiShopper): Promise<Array<{ id: string; content: string; category: string; created_at: string }>> {
+    const page = await request<{ items: any[] }>('GET', '/memories?limit=50', shopperHeaders(s)); // eslint-disable-line @typescript-eslint/no-explicit-any
     return page.items;
   }
 
-  deleteMemory(s: AiShopper, memoryId: string) {
-    return this.request('DELETE', `/memories/${memoryId}`, this.shopperHeaders(s));
+  function deleteMemory(s: AiShopper, memoryId: string) {
+    return request('DELETE', `/memories/${memoryId}`, shopperHeaders(s));
   }
 
   // --- knowledge base -------------------------------------------------------------------
 
-  listDocuments(storeId: string) {
-    return this.request<KnowledgeDocument[]>('GET', '/knowledge/documents', this.storeHeaders(storeId));
+  function listDocuments(storeId: string) {
+    return request<KnowledgeDocument[]>('GET', '/knowledge/documents', storeHeaders(storeId));
   }
 
-  getDocument(storeId: string, id: string) {
-    return this.request<KnowledgeDocument>('GET', `/knowledge/documents/${id}`, this.storeHeaders(storeId));
+  function getDocument(storeId: string, id: string) {
+    return request<KnowledgeDocument>('GET', `/knowledge/documents/${id}`, storeHeaders(storeId));
   }
 
-  uploadDocument(storeId: string, file: { buffer: Buffer; originalname: string; mimetype: string }, title?: string) {
+  function uploadDocument(storeId: string, file: { buffer: Buffer; originalname: string; mimetype: string }, title?: string) {
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.originalname);
     if (title) form.append('title', title);
-    return this.request<KnowledgeDocument>('POST', '/knowledge/documents/file', this.storeHeaders(storeId), form);
+    return request<KnowledgeDocument>('POST', '/knowledge/documents/file', storeHeaders(storeId), form);
   }
 
-  addUrl(storeId: string, url: string, title?: string) {
-    return this.request<KnowledgeDocument>('POST', '/knowledge/documents/url', this.storeHeaders(storeId), {
+  function addUrl(storeId: string, url: string, title?: string) {
+    return request<KnowledgeDocument>('POST', '/knowledge/documents/url', storeHeaders(storeId), {
       url,
       ...(title ? { title } : {}),
     });
   }
 
-  addText(storeId: string, title: string, text: string) {
-    return this.request<KnowledgeDocument>('POST', '/knowledge/documents/text', this.storeHeaders(storeId), {
+  function addText(storeId: string, title: string, text: string) {
+    return request<KnowledgeDocument>('POST', '/knowledge/documents/text', storeHeaders(storeId), {
       title,
       text,
     });
   }
 
-  reindex(storeId: string, id: string) {
-    return this.request<KnowledgeDocument>('POST', `/knowledge/documents/${id}/reindex`, this.storeHeaders(storeId));
+  function reindex(storeId: string, id: string) {
+    return request<KnowledgeDocument>('POST', `/knowledge/documents/${id}/reindex`, storeHeaders(storeId));
   }
 
-  deleteDocument(storeId: string, id: string) {
-    return this.request('DELETE', `/knowledge/documents/${id}`, this.storeHeaders(storeId));
+  function deleteDocument(storeId: string, id: string) {
+    return request('DELETE', `/knowledge/documents/${id}`, storeHeaders(storeId));
   }
 
-  searchKnowledge(storeId: string, query: string, limit = 5) {
-    return this.request<{ results: unknown[] }>('POST', '/knowledge/search', this.storeHeaders(storeId), {
+  function searchKnowledge(storeId: string, query: string, limit = 5) {
+    return request<{ results: unknown[] }>('POST', '/knowledge/search', storeHeaders(storeId), {
       query,
       limit,
     });
   }
 
-  deleteStoreKnowledge(storeId: string) {
-    return this.request('DELETE', '/knowledge/store', this.storeHeaders(storeId)).catch(() => undefined);
+  function deleteStoreKnowledge(storeId: string) {
+    return request('DELETE', '/knowledge/store', storeHeaders(storeId)).catch(() => undefined);
   }
 
-  async health(): Promise<boolean> {
+  async function health(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.base}/health`, { signal: AbortSignal.timeout(3000) });
+      const response = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) });
       return response.ok;
     } catch {
       return false;
     }
   }
+
+  return { storeHeaders, shopperHeaders, voiceSocket, createConversation, deleteConversation, appendMessages, chatStream, decideConfirmation, handoff, summary, suggestReply, memories, deleteMemory, listDocuments, getDocument, uploadDocument, addUrl, addText, reindex, deleteDocument, searchKnowledge, deleteStoreKnowledge, health };
 }
+
+export type AiClient = ReturnType<typeof createAiClient>;
+
 
 export interface KnowledgeDocument {
   id: string;

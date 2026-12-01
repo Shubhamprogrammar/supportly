@@ -2,8 +2,9 @@
 #
 # Development (backend and frontend with hot reload on the host):
 #   docker compose up -d                  → AI service + its Postgres/Redis, backend Postgres
-#   cd backend && npm run start:dev       (http://localhost:4000)
+#   cd backend && npm run dev             (http://localhost:4000)
 #   cd frontend && npm run dev            (http://localhost:3000)
+#   cd storefront && npm run dev          (http://localhost:3001, the demo shop that uses it)
 #
 # Everything in containers:
 #   DOCKER_COMMERCE_API_URL=http://backend:4000/internal docker compose --profile app up -d --build
@@ -60,6 +61,24 @@ services:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
     depends_on:
       - backend
+    restart: unless-stopped
+
+  # A store's own website using Supportly (the Store API and the chat widget).
+  storefront:
+    profiles: ["app"]
+    build: ./storefront
+    env_file:
+      - path: ./storefront/.env.local
+        required: false
+    environment:
+      SUPPORTLY_API_URL: http://backend:4000
+      # Loaded by the shopper's browser, so it must be the frontend's public address.
+      SUPPORTLY_APP_URL: ${PUBLIC_APP_URL:-http://localhost:3000}
+    ports:
+      - "127.0.0.1:${STOREFRONT_PORT:-3001}:3001"
+    depends_on:
+      - backend
+      - frontend
     restart: unless-stopped
 
 volumes:

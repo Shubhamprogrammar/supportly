@@ -7,7 +7,7 @@ Dashboard (Next.js) ──────── /api/* (rewrite, same origin) ─�
                      └────── Socket.IO /inbox, /widget, voice WebSocket ─────────┤ (direct to the backend)
                                                                                  ▼
                                                    ┌────────────────────────────────────────┐
-                                                   │ backend (NestJS, :4000)                 │
+                                                   │ backend (Express + TypeScript, :4000)   │
                                                    │ auth, stores, catalogue, orders,        │
                                                    │ tickets, inbox, widget API, billing     │
                                                    └───────┬──────────────────────▲──────────┘
@@ -36,11 +36,21 @@ reverse is also true.
 ## Trust boundaries
 
 - **Browsers** only reach the backend, and the dashboard reaches it through the Next.js rewrite.
-  - Dashboard users have cookie sessions (`@nestjs/authentication`, stored in Postgres).
+  - Dashboard users have cookie sessions (`backend/src/auth/sessions.ts`, stored in Postgres).
   - Shoppers have a widget token (30-day JWT) from `POST /v1/widget/session`.
 - **Backend → AI service**: `X-Internal-Key`, plus `X-Store-Id`, `X-Customer-Id` and
   `X-Customer-Verified`. Python creates the shopper on first sight. It has no logins and
   isn't reachable from outside.
+- **A store's own website → backend**: the Store API (`/v1/store-api`, [docs/store-api.md](store-api.md))
+  with a per-store secret key (`Authorization: Bearer sk_...`, stored as a SHA-256 hash), from the
+  website's server only. It reads the catalogue and places orders (catalogue prices, stock
+  reserved atomically). `storefront/` is an example; its signed-in shoppers reach the widget
+  already verified through the signed identity.
+- **Backend → a store's own system** (live order lookup, [docs/live-lookup.md](live-lookup.md)):
+  optional per store. Order questions are answered from the store's API at that moment instead of
+  Supportly's copy. Requests are signed (HMAC, timestamped); in production only public https
+  addresses are called (checked on the connected IP), with a 5 s timeout and a 1 MB limit. The
+  rules stay in Supportly: verified shopper, their email only, allowed actions, return window.
 - **AI service → backend** (the tools): `/internal/stores/:storeId/...` with its own key.
   - **The backend enforces order privacy, not the model.** An order is returned only to a
     verified shopper, and only if it was placed with their verified email. Anyone else gets

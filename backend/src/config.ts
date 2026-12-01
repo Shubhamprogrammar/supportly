@@ -36,6 +36,10 @@ const schema = z.object({
 
   // Encrypts integration credentials (Shopify access tokens) at rest. 32+ bytes.
   ENCRYPTION_KEY: z.string().min(32),
+
+  // Live order lookup calls each store's own API. Private, loopback and link-local addresses are
+  // refused in production unless this is true (e.g. a store's API on your private network).
+  LIVE_LOOKUP_ALLOW_PRIVATE: z.stringbool().default(false),
 });
 
 export type Config = z.infer<typeof schema>;

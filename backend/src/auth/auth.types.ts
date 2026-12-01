@@ -5,10 +5,3 @@ export interface StaffUser {
   name: string;
   isPlatformAdmin: boolean;
 }
-
-declare module '@nestjs/authentication' {
-  interface AuthenticationTypes {
-    user: StaffUser;
-    refreshTokens: false;
-  }
-}

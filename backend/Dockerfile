@@ -1,4 +1,4 @@
-# Node backend (NestJS). Build: docker build -t support-backend backend/
+# Node backend (Express + TypeScript). Build: docker build -t support-backend backend/
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -16,4 +16,4 @@ COPY package.json ./
 USER node
 EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --retries=6 CMD wget -qO- http://127.0.0.1:4000/health || exit 1
-CMD ["node", "dist/main.js"]
+CMD ["node", "dist/server.js"]

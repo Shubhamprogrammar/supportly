@@ -1,6 +1,6 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import jwt from 'jsonwebtoken';
 import { config } from '../config.js';
+import { UnauthorizedError } from '../http/errors.js';
 
 export interface WidgetClaims {
   storeId: string;
@@ -15,37 +15,51 @@ export interface InboxClaims {
 }
 
 /**
- * Signed tokens that aren't dashboard sessions:
+ * Signed tokens that aren't dashboard sessions (HS256 JWTs):
  * - widget tokens: a shopper's browser session with one store (30 days, kept in localStorage)
  * - inbox tokens: let a signed-in agent open the real-time socket for one store (2 hours)
  */
-@Injectable()
-export class TokensService {
-  private readonly jwt = new JwtService({ secret: config().WIDGET_JWT_SECRET });
+export function createTokensService() {
+  const secret = config().WIDGET_JWT_SECRET;
 
-  widget(claims: WidgetClaims): string {
-    return this.jwt.sign({ sid: claims.storeId, cid: claims.customerId, t: claims.test ? 1 : 0 }, { audience: 'widget', expiresIn: '30d' });
+  function widget(claims: WidgetClaims): string {
+    return jwt.sign({ sid: claims.storeId, cid: claims.customerId, t: claims.test ? 1 : 0 }, secret, {
+      audience: 'widget',
+      expiresIn: '30d',
+    });
   }
 
-  verifyWidget(token: string): WidgetClaims {
+  function verifyWidget(token: string): WidgetClaims {
     try {
-      const p = this.jwt.verify<{ sid: string; cid: string; t?: number }>(token, { audience: 'widget' });
+      const p = jwt.verify(token, secret, {
+        audience: 'widget',
+        algorithms: ['HS256'],
+      }) as { sid: string; cid: string; t?: number };
       return { storeId: p.sid, customerId: p.cid, test: p.t === 1 };
     } catch {
-      throw new UnauthorizedException('Your chat session has expired. Please reload the page.');
+      throw new UnauthorizedError('Your chat session has expired. Please reload the page.');
     }
   }
 
-  inbox(claims: InboxClaims): string {
-    return this.jwt.sign({ uid: claims.userId, sid: claims.storeId }, { audience: 'inbox', expiresIn: '2h' });
+  function inbox(claims: InboxClaims): string {
+    return jwt.sign({ uid: claims.userId, sid: claims.storeId }, secret, {
+      audience: 'inbox',
+      expiresIn: '2h',
+    });
   }
 
-  verifyInbox(token: string): InboxClaims {
+  function verifyInbox(token: string): InboxClaims {
     try {
-      const p = this.jwt.verify<{ uid: string; sid: string }>(token, { audience: 'inbox' });
+      const p = jwt.verify(token, secret, {
+        audience: 'inbox',
+        algorithms: ['HS256'],
+      }) as { uid: string; sid: string };
       return { userId: p.uid, storeId: p.sid };
     } catch {
-      throw new UnauthorizedException('Invalid realtime token.');
+      throw new UnauthorizedError('Invalid realtime token.');
     }
   }
+  return { widget, verifyWidget, inbox, verifyInbox };
 }
+
+export type TokensService = ReturnType<typeof createTokensService>;

@@ -1,7 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
 import type { Database } from '../db/database.js';
 import { auditLogs } from '../db/schema.js';
+import { createLogger } from '../http/logger.js';
 
 export interface AuditEntry {
   storeId: string | null;
@@ -14,17 +13,19 @@ export interface AuditEntry {
 }
 
 /** Who did what: every action the AI takes, and sensitive staff actions. Never throws. */
-@Injectable()
-export class AuditService {
-  private readonly logger = new Logger(AuditService.name);
+export function createAuditService(db: Database) {
+  const logger = createLogger('Audit');
 
-  constructor(@InjectDrizzle() private readonly db: Database) {}
-
-  async record(entry: AuditEntry): Promise<void> {
+  async function record(entry: AuditEntry): Promise<void> {
     try {
-      await this.db.insert(auditLogs).values({ ...entry, actorId: entry.actorId ?? null });
+      await db.insert(auditLogs).values({ ...entry, actorId: entry.actorId ?? null });
     } catch (error) {
-      this.logger.warn(`audit write failed for ${entry.action}: ${(error as Error).message}`);
+      logger.warn(`audit write failed for ${entry.action}: ${(error as Error).message}`);
     }
   }
+
+  return { record };
 }
+
+export type AuditService = ReturnType<typeof createAuditService>;
+

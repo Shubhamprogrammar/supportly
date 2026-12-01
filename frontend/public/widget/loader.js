@@ -4,6 +4,12 @@
  * Optional, before it (signed-in customers, verified at once):
  *   <script>window.SupportWidget = { identity: { email, name, hash } }</script>
  *   where hash = HMAC-SHA256(identitySecret, email), computed on your server.
+ * After a customer signs out, so the chat forgets their session (the next person on this
+ * computer starts fresh), either render once:
+ *   <script>window.SupportWidget = { reset: true }</script>
+ * or, more robust, render on every page until the next sign-in a value that is new per sign-out:
+ *   <script>window.SupportWidget = { reset: "<id of this sign-out>" }</script>
+ *   (each new value resets once; repeating it does nothing).
  */
 (function () {
   if (window.__supportlyLoaded) return;
@@ -13,6 +19,24 @@
   var key = script.getAttribute("data-key");
   var origin = new URL(script.src).origin;
   if (!key) return console.warn("[supportly] data-key is missing on the loader script");
+
+  // A sign-out is remembered on this site until the chat next opens (it may be pages later).
+  var settings = window.SupportWidget || {};
+  var resetKey = "supportly:reset:" + key;
+  function storage(fn) { try { return fn(window.localStorage); } catch { return null; } }
+  var seenKey = "supportly:reset-seen:" + key;
+  if (settings.reset === true) {
+    storage(function (s) { s.setItem(resetKey, "1"); });
+  } else if (typeof settings.reset === "string" && settings.reset) {
+    storage(function (s) {
+      if (s.getItem(seenKey) !== settings.reset) {
+        s.setItem(seenKey, settings.reset);
+        s.setItem(resetKey, "1");
+      }
+    });
+  } else if (settings.identity) {
+    storage(function (s) { s.removeItem(resetKey); });
+  }
 
   fetch(origin + "/api/v1/widget/config?key=" + encodeURIComponent(key))
     .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
@@ -53,7 +77,9 @@
       var data = event.data || {};
       if (data.type === "supportly:ready") {
         var identity = (window.SupportWidget && window.SupportWidget.identity) || null;
-        frame.contentWindow.postMessage({ type: "supportly:config", identity: identity }, origin);
+        var reset = storage(function (s) { return s.getItem(resetKey) === "1"; }) === true;
+        frame.contentWindow.postMessage({ type: "supportly:config", identity: identity, reset: reset }, origin);
+        if (reset) storage(function (s) { s.removeItem(resetKey); });
       } else if (data.type === "supportly:close") {
         toggle(false);
       }

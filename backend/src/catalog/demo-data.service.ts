@@ -1,10 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
-import { AiClient } from '../ai/ai-client.service.js';
+import type { AiClient } from '../ai/ai-client.service.js';
 import type { Database } from '../db/database.js';
 import { cannedReplies, customers, type OrderStatus, orders, type Store } from '../db/schema.js';
-import { CatalogService, type ProductInput } from './catalog.service.js';
+import type { CatalogService, ProductInput } from './catalog.service.js';
 import { toMinor } from './views.js';
+import { createLogger } from '../http/logger.js';
 
 const PRODUCTS: ProductInput[] = [
   ['TRX-9', 'Trail Runner X', 'Running shoes', 2499, 'Lightweight trail running shoe with a grippy outsole. Breathable mesh upper. Sizes UK 6-11.', 24],
@@ -129,20 +128,14 @@ We accept UPI, credit and debit cards, net banking and cash on delivery.`,
 ];
 
 /** Sample catalogue, customers, orders and policies so a new store can try everything at once. */
-@Injectable()
-export class DemoDataService {
-  private readonly logger = new Logger(DemoDataService.name);
+export function createDemoDataService(db: Database, catalog: CatalogService, ai: AiClient) {
+  const logger = createLogger('DemoData');
 
-  constructor(
-    @InjectDrizzle() private readonly db: Database,
-    private readonly catalog: CatalogService,
-    private readonly ai: AiClient,
-  ) {}
 
-  async seed(store: Store): Promise<void> {
-    await this.catalog.upsertProducts(store, PRODUCTS);
+  async function seed(store: Store): Promise<void> {
+    await catalog.upsertProducts(store, PRODUCTS);
 
-    const people = await this.db
+    const people = await db
       .insert(customers)
       .values(CUSTOMERS.map(([email, name]) => ({ storeId: store.id, email, name })))
       .returning();
@@ -178,9 +171,9 @@ export class DemoDataService {
         cancelledAt: status === 'cancelled' ? new Date(placedAt.getTime() + 3_600_000) : null,
       };
     });
-    await this.db.insert(orders).values(rows);
+    await db.insert(orders).values(rows);
 
-    await this.db.insert(cannedReplies).values([
+    await db.insert(cannedReplies).values([
       { storeId: store.id, title: 'Greeting', body: 'Hi! Thanks for reaching out, I am looking into this for you now.' },
       { storeId: store.id, title: 'Ask for photo', body: 'Sorry about that! Could you share a photo of the item and the packaging? We will sort it out right away.' },
       { storeId: store.id, title: 'Replacement sent', body: 'I have arranged a free replacement. You will get a tracking link by SMS and email within 24 hours.' },
@@ -189,10 +182,13 @@ export class DemoDataService {
 
     // Policies for the AI. Best-effort: the store works without them if the AI service is down.
     for (const doc of DEMO_POLICIES) {
-      await this.ai.addText(store.id, doc.title, doc.text).catch((error: Error) => {
-        this.logger.warn(`demo policy "${doc.title}" not indexed: ${error.message}`);
+      await ai.addText(store.id, doc.title, doc.text).catch((error: Error) => {
+        logger.warn(`demo policy "${doc.title}" not indexed: ${error.message}`);
       });
     }
-    this.logger.log(`demo data seeded for store ${store.id}`);
+    logger.log(`demo data seeded for store ${store.id}`);
   }
+  return { seed };
 }
+
+export type DemoDataService = ReturnType<typeof createDemoDataService>;

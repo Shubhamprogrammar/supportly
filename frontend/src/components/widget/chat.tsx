@@ -30,7 +30,8 @@ const STATUS_NOTE: Partial<Record<ConversationStatus, string>> = {
   human: "You're chatting with our team",
 };
 
-const tokenKey = (widgetKey: string) => `supportly:${widgetKey}`;
+/** Where the widget keeps the shopper's session token (the widget's own origin). */
+export const tokenKey = (widgetKey: string) => `supportly:${widgetKey}`;
 
 /**
  * The shopper's chat. Used inside the embeddable widget page (iframe) and the

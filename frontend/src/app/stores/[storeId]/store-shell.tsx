@@ -48,7 +48,8 @@ const NAV = [
   { href: "settings", label: "Settings", icon: Settings, admin: true },
 ] as const;
 
-export default function StoreLayout({ children }: { children: React.ReactNode }) {
+/** The store dashboard's frame: loads the store in the browser, then the sidebar and the page. */
+export function StoreShell({ children }: { children: React.ReactNode }) {
   const { storeId } = useParams<{ storeId: string }>();
   const pathname = usePathname();
   const router = useRouter();

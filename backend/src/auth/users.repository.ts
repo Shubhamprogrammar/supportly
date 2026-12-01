@@ -1,8 +1,7 @@
-import { ConflictException, Injectable } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
 import { eq } from 'drizzle-orm';
 import { type Database, isUniqueViolation } from '../db/database.js';
 import { users } from '../db/schema.js';
+import { ConflictError } from '../http/errors.js';
 import type { StaffUser } from './auth.types.js';
 
 const publicColumns = {
@@ -13,22 +12,20 @@ const publicColumns = {
 };
 
 /** The only place password hashes are read: everything else gets a StaffUser. */
-@Injectable()
-export class UsersRepository {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
+export function createUsersRepository(db: Database) {
 
-  async findById(id: string): Promise<StaffUser | null> {
-    const [user] = await this.db.select(publicColumns).from(users).where(eq(users.id, id));
+  async function findById(id: string): Promise<StaffUser | null> {
+    const [user] = await db.select(publicColumns).from(users).where(eq(users.id, id));
     return user ?? null;
   }
 
-  async findByEmail(email: string): Promise<StaffUser | null> {
-    const [user] = await this.db.select(publicColumns).from(users).where(eq(users.email, email.toLowerCase()));
+  async function findByEmail(email: string): Promise<StaffUser | null> {
+    const [user] = await db.select(publicColumns).from(users).where(eq(users.email, email.toLowerCase()));
     return user ?? null;
   }
 
-  async findCredentials(email: string): Promise<{ user: StaffUser; passwordHash: string } | null> {
-    const [row] = await this.db
+  async function findCredentials(email: string): Promise<{ user: StaffUser; passwordHash: string } | null> {
+    const [row] = await db
       .select({ ...publicColumns, passwordHash: users.passwordHash })
       .from(users)
       .where(eq(users.email, email.toLowerCase()));
@@ -37,20 +34,23 @@ export class UsersRepository {
     return { user, passwordHash };
   }
 
-  async create(email: string, name: string, passwordHash: string): Promise<StaffUser> {
+  async function create(email: string, name: string, passwordHash: string): Promise<StaffUser> {
     try {
-      const [user] = await this.db
+      const [user] = await db
         .insert(users)
         .values({ email: email.toLowerCase(), name, passwordHash })
         .returning(publicColumns);
       return user;
     } catch (error) {
-      if (isUniqueViolation(error)) throw new ConflictException('An account with this email already exists.');
+      if (isUniqueViolation(error)) throw new ConflictError('An account with this email already exists.');
       throw error;
     }
   }
 
-  async updatePasswordHash(id: string, passwordHash: string) {
-    await this.db.update(users).set({ passwordHash }).where(eq(users.id, id));
+  async function updatePasswordHash(id: string, passwordHash: string) {
+    await db.update(users).set({ passwordHash }).where(eq(users.id, id));
   }
+  return { findById, findByEmail, findCredentials, create, updatePasswordHash };
 }
+
+export type UsersRepository = ReturnType<typeof createUsersRepository>;

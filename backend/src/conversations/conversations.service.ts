@@ -1,10 +1,8 @@
-import { HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
 import { and, asc, count, eq, gte, sql } from 'drizzle-orm';
 import { type AiShopper, AiClient, type AiToolAction } from '../ai/ai-client.service.js';
 import type { StaffUser } from '../auth/auth.types.js';
 import { AuditService } from '../common/audit.service.js';
-import { AppException } from '../common/http-error.filter.js';
+import { AppException } from '../http/errors.js';
 import type { Database } from '../db/database.js';
 import {
   type Conversation,
@@ -23,12 +21,19 @@ import {
 import { InboxGateway, WidgetGateway } from '../realtime/realtime.gateway.js';
 import { PLAN_LIMITS } from '../stores/defaults.js';
 import { TicketsService } from './tickets.service.js';
+import { NotFoundError } from '../http/errors.js';
+import { createLogger } from '../http/logger.js';
 
 /** What the widget receives while a reply is produced (also sent as SSE events). */
 export type TurnEvent =
   | { type: 'message'; message: ReturnType<typeof messageView> }
   | { type: 'delta'; text: string }
-  | { type: 'tool'; tool: string; status: 'started' | 'finished'; card?: MessageCard }
+  | {
+      type: 'tool';
+      tool: string;
+      status: 'started' | 'finished';
+      card?: MessageCard;
+    }
   | { type: 'status'; status: Conversation['status'] }
   | { type: 'error'; code: string; message: string }
   | { type: 'done' };
@@ -91,46 +96,48 @@ export function cardsFrom(actions: AiToolAction[]): MessageCard[] {
   return cards;
 }
 
-@Injectable()
-export class ConversationsService {
-  private readonly logger = new Logger(ConversationsService.name);
+export function createConversationsService(
+  db: Database,
+  ai: AiClient,
+  ticketsService: TicketsService,
+  inbox: InboxGateway,
+  widget: WidgetGateway,
+  audit: AuditService,
+) {
+  const logger = createLogger('Conversations');
 
-  constructor(
-    @InjectDrizzle() private readonly db: Database,
-    private readonly ai: AiClient,
-    private readonly tickets: TicketsService,
-    private readonly inbox: InboxGateway,
-    private readonly widget: WidgetGateway,
-    private readonly audit: AuditService,
-  ) {}
-
-  shopper(store: Store, customer: Customer): AiShopper {
-    return { storeId: store.id, customerId: customer.id, verified: customer.emailVerifiedAt !== null, name: customer.name };
+  function shopper(store: Store, customer: Customer): AiShopper {
+    return {
+      storeId: store.id,
+      customerId: customer.id,
+      verified: customer.emailVerifiedAt !== null,
+      name: customer.name,
+    };
   }
 
   // --- reading --------------------------------------------------------------------------
 
-  async get(storeId: string, id: string): Promise<Conversation> {
-    const [conversation] = await this.db
+  async function get(storeId: string, id: string): Promise<Conversation> {
+    const [conversation] = await db
       .select()
       .from(conversations)
       .where(and(eq(conversations.id, id), eq(conversations.storeId, storeId)));
-    if (!conversation) throw new NotFoundException('Conversation not found.');
+    if (!conversation) throw new NotFoundError('Conversation not found.');
     return conversation;
   }
 
-  async getForCustomer(customer: Customer, id: string): Promise<Conversation> {
-    const [conversation] = await this.db
+  async function getForCustomer(customer: Customer, id: string): Promise<Conversation> {
+    const [conversation] = await db
       .select()
       .from(conversations)
       .where(and(eq(conversations.id, id), eq(conversations.customerId, customer.id)));
-    if (!conversation) throw new NotFoundException('Conversation not found.');
+    if (!conversation) throw new NotFoundError('Conversation not found.');
     return conversation;
   }
 
   /** A conversation's messages, oldest first, with agents' names. */
-  async messages(conversationId: string, limit = 500) {
-    const rows = await this.db
+  async function listMessages(conversationId: string, limit = 500) {
+    const rows = await db
       .select({ message: messages, authorName: users.name })
       .from(messages)
       .leftJoin(users, eq(users.id, messages.authorUserId))
@@ -143,46 +150,62 @@ export class ConversationsService {
   // --- starting -------------------------------------------------------------------------
 
   /** Conversations this calendar month that count towards the plan. */
-  async monthlyUsage(storeId: string) {
+  async function monthlyUsage(storeId: string) {
     const start = new Date();
     start.setUTCDate(1);
     start.setUTCHours(0, 0, 0, 0);
-    const [{ n }] = await this.db
+    const [{ n }] = await db
       .select({ n: count() })
       .from(conversations)
       .where(and(eq(conversations.storeId, storeId), eq(conversations.isTest, false), gte(conversations.createdAt, start)));
     return n;
   }
 
-  async start(store: Store, customer: Customer, opts: { channel?: 'chat' | 'voice'; isTest?: boolean } = {}) {
-    if (!opts.isTest && (await this.monthlyUsage(store.id)) >= PLAN_LIMITS[store.plan].conversations) {
+  async function start(store: Store, customer: Customer, opts: { channel?: 'chat' | 'voice'; isTest?: boolean } = {}) {
+    if (!opts.isTest && (await monthlyUsage(store.id)) >= PLAN_LIMITS[store.plan].conversations) {
       throw new AppException(
-        HttpStatus.PAYMENT_REQUIRED,
+        402,
         'plan_limit_reached',
         'This store has reached its monthly conversation limit. Please contact the store by email.',
       );
     }
-    const id = await this.ai.createConversation(this.shopper(store, customer));
-    const [conversation] = await this.db
+    const id = await ai.createConversation(shopper(store, customer));
+    const [conversation] = await db
       .insert(conversations)
-      .values({ id, storeId: store.id, customerId: customer.id, channel: opts.channel ?? 'chat', isTest: opts.isTest ?? false })
+      .values({
+        id,
+        storeId: store.id,
+        customerId: customer.id,
+        channel: opts.channel ?? 'chat',
+        isTest: opts.isTest ?? false,
+      })
       .returning();
     if (store.aiSettings.greeting) {
-      await this.addMessage(conversation, 'ai', store.aiSettings.greeting, { notify: false, countMessage: false });
+      await addMessage(conversation, 'ai', store.aiSettings.greeting, {
+        notify: false,
+        countMessage: false,
+      });
     }
-    this.inbox.toStore(store.id, 'conversation.created', conversationView(conversation));
+    inbox.toStore(store.id, 'conversation.created', conversationView(conversation));
     return conversation;
   }
 
   // --- messages -------------------------------------------------------------------------
 
-  async addMessage(
+  async function addMessage(
     conversation: Conversation,
     role: MessageRole,
     content: string,
-    opts: { cards?: MessageCard[]; authorUserId?: string; authorName?: string; pendingAiSync?: boolean; notify?: boolean; countMessage?: boolean } = {},
+    opts: {
+      cards?: MessageCard[];
+      authorUserId?: string;
+      authorName?: string;
+      pendingAiSync?: boolean;
+      notify?: boolean;
+      countMessage?: boolean;
+    } = {},
   ) {
-    const [message] = await this.db
+    const [message] = await db
       .insert(messages)
       .values({
         conversationId: conversation.id,
@@ -194,7 +217,7 @@ export class ConversationsService {
         pendingAiSync: opts.pendingAiSync ?? false,
       })
       .returning();
-    await this.db
+    await db
       .update(conversations)
       .set({
         lastMessageAt: message.createdAt,
@@ -204,9 +227,14 @@ export class ConversationsService {
       .where(eq(conversations.id, conversation.id));
     const view = messageView(message, opts.authorName);
     if (opts.notify !== false) {
-      this.widget.toConversation(conversation.id, 'message', view);
-      this.inbox.toConversation(conversation.id, 'message', view);
-      this.inbox.toStore(conversation.storeId, 'conversation.updated', { id: conversation.id, lastMessageAt: message.createdAt, preview: content.slice(0, 140), role });
+      widget.toConversation(conversation.id, 'message', view);
+      inbox.toConversation(conversation.id, 'message', view);
+      inbox.toStore(conversation.storeId, 'conversation.updated', {
+        id: conversation.id,
+        lastMessageAt: message.createdAt,
+        preview: content.slice(0, 140),
+        role,
+      });
     }
     return view;
   }
@@ -215,14 +243,28 @@ export class ConversationsService {
    * A shopper's message. While the AI has the chat, its reply streams back as events;
    * while a person has it (or it's waiting for one), the message just goes to the inbox.
    */
-  async *customerMessage(store: Store, customer: Customer, conversation: Conversation, text: string, signal?: AbortSignal): AsyncGenerator<TurnEvent> {
+  async function* customerMessage(
+    store: Store,
+    customer: Customer,
+    conversation: Conversation,
+    text: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<TurnEvent> {
     if (conversation.status === 'closed') {
-      await this.db.update(conversations).set({ status: 'ai', closedAt: null, resolvedBy: null }).where(eq(conversations.id, conversation.id));
+      await db.update(conversations).set({ status: 'ai', closedAt: null, resolvedBy: null }).where(eq(conversations.id, conversation.id));
       conversation = { ...conversation, status: 'ai' };
     }
-    const sent = await this.addMessage(conversation, 'customer', text, { pendingAiSync: conversation.status !== 'ai', notify: false });
-    this.inbox.toConversation(conversation.id, 'message', sent);
-    this.inbox.toStore(store.id, 'conversation.updated', { id: conversation.id, lastMessageAt: sent.createdAt, preview: text.slice(0, 140), role: 'customer' });
+    const sent = await addMessage(conversation, 'customer', text, {
+      pendingAiSync: conversation.status !== 'ai',
+      notify: false,
+    });
+    inbox.toConversation(conversation.id, 'message', sent);
+    inbox.toStore(store.id, 'conversation.updated', {
+      id: conversation.id,
+      lastMessageAt: sent.createdAt,
+      preview: text.slice(0, 140),
+      role: 'customer',
+    });
     yield { type: 'message', message: sent };
 
     if (conversation.status !== 'ai') {
@@ -233,23 +275,29 @@ export class ConversationsService {
     // Automatic handover when the shopper keeps saying the answers don't help.
     if (store.aiSettings.handoffEnabled && UNHAPPY.test(text)) {
       const failed = conversation.failedReplies + 1;
-      await this.db.update(conversations).set({ failedReplies: failed }).where(eq(conversations.id, conversation.id));
+      await db.update(conversations).set({ failedReplies: failed }).where(eq(conversations.id, conversation.id));
       if (store.aiSettings.maxFailedReplies > 0 && failed >= store.aiSettings.maxFailedReplies) {
-        yield* this.requestHandoff(store, customer, conversation, 'The shopper said the answers did not help.', 'rule');
+        yield* requestHandoff(store, customer, conversation, 'The shopper said the answers did not help.', 'rule');
         return;
       }
     }
 
-    yield* this.aiTurn(store, customer, conversation, text, signal);
+    yield* aiTurn(store, customer, conversation, text, signal);
   }
 
-  private async *aiTurn(store: Store, customer: Customer, conversation: Conversation, text: string, signal?: AbortSignal): AsyncGenerator<TurnEvent> {
-    this.inbox.toConversation(conversation.id, 'typing', { role: 'ai' });
+  async function* aiTurn(
+    store: Store,
+    customer: Customer,
+    conversation: Conversation,
+    text: string,
+    signal?: AbortSignal,
+  ): AsyncGenerator<TurnEvent> {
+    inbox.toConversation(conversation.id, 'typing', { role: 'ai' });
     let reply = '';
     let finished = false;
     const actions: AiToolAction[] = [];
     try {
-      for await (const event of this.ai.chatStream(this.shopper(store, customer), conversation.id, text, signal)) {
+      for await (const event of ai.chatStream(shopper(store, customer), conversation.id, text, signal)) {
         switch (event.event) {
           case 'delta':
             reply += event.data.text;
@@ -262,19 +310,24 @@ export class ConversationsService {
             const action = event.data as AiToolAction;
             actions.push(action);
             const [card] = cardsFrom([action]);
-            yield { type: 'tool', tool: action.tool, status: 'finished', ...(card ? { card } : {}) };
+            yield {
+              type: 'tool',
+              tool: action.tool,
+              status: 'finished',
+              ...(card ? { card } : {}),
+            };
             break;
           }
           case 'done': {
             finished = true;
             const assistant = event.data.assistant_message;
             const meta = assistant?.metadata ?? {};
-            const saved = await this.addMessage(conversation, 'ai', assistant?.content ?? reply, {
+            const saved = await addMessage(conversation, 'ai', assistant?.content ?? reply, {
               cards: cardsFrom(event.data.actions ?? actions),
               notify: false,
             });
-            this.inbox.toConversation(conversation.id, 'message', saved);
-            await this.db
+            inbox.toConversation(conversation.id, 'message', saved);
+            await db
               .update(conversations)
               .set({
                 inputTokens: sql`${conversations.inputTokens} + ${Number(meta.input_tokens) || 0}`,
@@ -285,20 +338,28 @@ export class ConversationsService {
             break;
           }
           case 'error':
-            yield { type: 'error', code: event.data.code ?? 'ai_error', message: event.data.message ?? 'The assistant could not reply.' };
+            yield {
+              type: 'error',
+              code: event.data.code ?? 'ai_error',
+              message: event.data.message ?? 'The assistant could not reply.',
+            };
             break;
         }
       }
     } catch (error) {
       const e = error as AppException;
-      this.logger.warn(`AI turn failed for ${conversation.id}: ${e.message}`);
-      yield { type: 'error', code: (e.getResponse?.() as { code?: string })?.code ?? 'ai_unavailable', message: 'The assistant is unavailable right now.' };
+      logger.warn(`AI turn failed for ${conversation.id}: ${e.message}`);
+      yield {
+        type: 'error',
+        code: (e instanceof AppException ? e.code : undefined) ?? 'ai_unavailable',
+        message: 'The assistant is unavailable right now.',
+      };
     }
     if (!finished && actions.some((a) => a.tool === 'handoff_to_human' && a.status === 'succeeded')) {
       // The reply failed after the handover was made: the shopper still needs to know.
-      await this.addMessage(conversation, 'system', 'A member of our team will take over this chat.');
+      await addMessage(conversation, 'system', 'A member of our team will take over this chat.');
     }
-    const [latest] = await this.db.select({ status: conversations.status }).from(conversations).where(eq(conversations.id, conversation.id));
+    const [latest] = await db.select({ status: conversations.status }).from(conversations).where(eq(conversations.id, conversation.id));
     if (latest && latest.status !== conversation.status) yield { type: 'status', status: latest.status };
     yield { type: 'done' };
   }
@@ -306,10 +367,19 @@ export class ConversationsService {
   // --- handover -------------------------------------------------------------------------
 
   /** The shopper pressed "Talk to a person" (or a rule fired). Python summarises, then calls receiveHandoff. */
-  async *requestHandoff(store: Store, customer: Customer, conversation: Conversation, reason: string, by: 'customer' | 'rule'): AsyncGenerator<TurnEvent> {
+  async function* requestHandoff(
+    store: Store,
+    customer: Customer,
+    conversation: Conversation,
+    reason: string,
+    by: 'customer' | 'rule',
+  ): AsyncGenerator<TurnEvent> {
     if (!store.aiSettings.handoffEnabled) {
       const email = store.supportEmail ? ` You can email us at ${store.supportEmail}.` : '';
-      yield { type: 'message', message: await this.addMessage(conversation, 'system', `Live support isn't available in this chat.${email}`) };
+      yield {
+        type: 'message',
+        message: await addMessage(conversation, 'system', `Live support isn't available in this chat.${email}`),
+      };
       yield { type: 'done' };
       return;
     }
@@ -318,11 +388,11 @@ export class ConversationsService {
       return;
     }
     try {
-      await this.ai.handoff(this.shopper(store, customer), conversation.id, reason, by);
+      await ai.handoff(shopper(store, customer), conversation.id, reason, by);
     } catch (error) {
       // The AI service is down: hand over anyway, without its summary.
-      this.logger.warn(`handoff summary unavailable: ${(error as Error).message}`);
-      await this.receiveHandoff(store, {
+      logger.warn(`handoff summary unavailable: ${(error as Error).message}`);
+      await receiveHandoff(store, {
         conversationId: conversation.id,
         customerId: customer.id,
         reason,
@@ -336,7 +406,7 @@ export class ConversationsService {
   }
 
   /** Python (or the fallback above) asks for a person: open a ticket, alert the team. */
-  async receiveHandoff(
+  async function receiveHandoff(
     store: Store,
     input: {
       conversationId: string;
@@ -347,15 +417,15 @@ export class ConversationsService {
       summary: HandoffSummary | null;
     },
   ) {
-    const conversation = await this.get(store.id, input.conversationId);
-    if (conversation.customerId !== input.customerId) throw new NotFoundException('Conversation not found.');
-    const [open] = await this.db
+    const conversation = await get(store.id, input.conversationId);
+    if (conversation.customerId !== input.customerId) throw new NotFoundError('Conversation not found.');
+    const [open] = await db
       .select()
       .from(tickets)
       .where(and(eq(tickets.conversationId, conversation.id), sql`${tickets.status} in ('open', 'pending')`));
     const ticket =
       open ??
-      (await this.tickets.create(store, {
+      (await ticketsService.create(store, {
         conversationId: conversation.id,
         customerId: conversation.customerId,
         subject: input.summary?.issue || conversation.subject || input.reason,
@@ -364,56 +434,85 @@ export class ConversationsService {
         requestedBy: input.requestedBy,
         aiSummary: input.summary,
       }));
-    const [updated] = await this.db
+    const [updated] = await db
       .update(conversations)
-      .set({ status: 'waiting_human', handedOffAt: new Date(), aiSummary: input.summary ?? conversation.aiSummary, failedReplies: 0 })
+      .set({
+        status: 'waiting_human',
+        handedOffAt: new Date(),
+        aiSummary: input.summary ?? conversation.aiSummary,
+        failedReplies: 0,
+      })
       .where(eq(conversations.id, conversation.id))
       .returning();
     const hours = store.aiSettings.businessHours ? ` Our team is available ${store.aiSettings.businessHours}.` : '';
-    await this.addMessage(updated, 'system', `Connecting you with a member of our team. They'll reply here.${hours}`, { countMessage: false });
-    this.widget.toConversation(conversation.id, 'status', { status: 'waiting_human' });
-    this.inbox.toStore(store.id, 'conversation.handoff', { ...conversationView(updated), ticketNumber: ticket.number, priority: ticket.priority });
-    await this.audit.record({ storeId: store.id, actorType: input.requestedBy === 'assistant' ? 'ai' : 'customer', action: 'conversation.handoff', targetType: 'conversation', targetId: conversation.id, details: { ticket: ticket.number, reason: input.reason } });
+    await addMessage(updated, 'system', `Connecting you with a member of our team. They'll reply here.${hours}`, { countMessage: false });
+    widget.toConversation(conversation.id, 'status', {
+      status: 'waiting_human',
+    });
+    inbox.toStore(store.id, 'conversation.handoff', {
+      ...conversationView(updated),
+      ticketNumber: ticket.number,
+      priority: ticket.priority,
+    });
+    await audit.record({
+      storeId: store.id,
+      actorType: input.requestedBy === 'assistant' ? 'ai' : 'customer',
+      action: 'conversation.handoff',
+      targetType: 'conversation',
+      targetId: conversation.id,
+      details: { ticket: ticket.number, reason: input.reason },
+    });
     return { ticketId: ticket.id, ticketNumber: ticket.number };
   }
 
   // --- agents ---------------------------------------------------------------------------
 
-  async takeover(store: Store, conversation: Conversation, agent: StaffUser) {
-    const [updated] = await this.db
+  async function takeover(store: Store, conversation: Conversation, agent: StaffUser) {
+    const [updated] = await db
       .update(conversations)
-      .set({ status: 'human', assignedAgentId: agent.id, handedOffAt: conversation.handedOffAt ?? new Date() })
+      .set({
+        status: 'human',
+        assignedAgentId: agent.id,
+        handedOffAt: conversation.handedOffAt ?? new Date(),
+      })
       .where(eq(conversations.id, conversation.id))
       .returning();
-    await this.addMessage(updated, 'system', `${agent.name} from our team has joined the chat.`, { countMessage: false });
-    this.widget.toConversation(conversation.id, 'status', { status: 'human', agentName: agent.name });
-    this.inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
-    await this.tickets.assignForConversation(conversation.id, agent.id);
+    await addMessage(updated, 'system', `${agent.name} from our team has joined the chat.`, { countMessage: false });
+    widget.toConversation(conversation.id, 'status', {
+      status: 'human',
+      agentName: agent.name,
+    });
+    inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
+    await ticketsService.assignForConversation(conversation.id, agent.id);
     return updated;
   }
 
-  async agentReply(store: Store, conversation: Conversation, agent: StaffUser, text: string) {
+  async function agentReply(store: Store, conversation: Conversation, agent: StaffUser, text: string) {
     if (conversation.status === 'ai' || conversation.status === 'waiting_human' || conversation.status === 'closed') {
-      conversation = await this.takeover(store, conversation, agent);
+      conversation = await takeover(store, conversation, agent);
     }
-    const view = await this.addMessage(conversation, 'agent', text, { authorUserId: agent.id, authorName: agent.name, pendingAiSync: true });
+    const view = await addMessage(conversation, 'agent', text, {
+      authorUserId: agent.id,
+      authorName: agent.name,
+      pendingAiSync: true,
+    });
     if (!conversation.firstAgentReplyAt) {
-      await this.db.update(conversations).set({ firstAgentReplyAt: new Date() }).where(eq(conversations.id, conversation.id));
+      await db.update(conversations).set({ firstAgentReplyAt: new Date() }).where(eq(conversations.id, conversation.id));
     }
     return view;
   }
 
   /** Copy the messages exchanged with the agent to the AI, so it has the context. */
-  private async syncToAi(store: Store, conversation: Conversation) {
-    const pending = await this.db
+  async function syncToAi(store: Store, conversation: Conversation) {
+    const pending = await db
       .select()
       .from(messages)
       .where(and(eq(messages.conversationId, conversation.id), eq(messages.pendingAiSync, true)))
       .orderBy(asc(messages.createdAt));
     if (!pending.length) return;
-    const [customer] = await this.db.select().from(customers).where(eq(customers.id, conversation.customerId));
-    await this.ai.appendMessages(
-      this.shopper(store, customer),
+    const [customer] = await db.select().from(customers).where(eq(customers.id, conversation.customerId));
+    await ai.appendMessages(
+      shopper(store, customer),
       conversation.id,
       pending.map((m) => ({
         role: m.role === 'customer' ? ('user' as const) : ('assistant' as const),
@@ -421,65 +520,101 @@ export class ConversationsService {
         content: m.content.slice(0, 8000),
       })),
     );
-    await this.db
+    await db
       .update(messages)
       .set({ pendingAiSync: false })
       .where(and(eq(messages.conversationId, conversation.id), eq(messages.pendingAiSync, true)));
   }
 
   /** The agent hands the chat back to the AI. */
-  async release(store: Store, conversation: Conversation, agent: StaffUser) {
-    await this.syncToAi(store, conversation).catch((e: Error) => this.logger.warn(`AI sync failed: ${e.message}`));
-    const [updated] = await this.db
-      .update(conversations)
-      .set({ status: 'ai' })
-      .where(eq(conversations.id, conversation.id))
-      .returning();
-    await this.addMessage(updated, 'system', `${agent.name} handed the chat back to our assistant. Ask anything else here.`, { countMessage: false });
-    this.widget.toConversation(conversation.id, 'status', { status: 'ai' });
-    this.inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
+  async function release(store: Store, conversation: Conversation, agent: StaffUser) {
+    await syncToAi(store, conversation).catch((e: Error) => logger.warn(`AI sync failed: ${e.message}`));
+    const [updated] = await db.update(conversations).set({ status: 'ai' }).where(eq(conversations.id, conversation.id)).returning();
+    await addMessage(updated, 'system', `${agent.name} handed the chat back to our assistant. Ask anything else here.`, {
+      countMessage: false,
+    });
+    widget.toConversation(conversation.id, 'status', { status: 'ai' });
+    inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
     return updated;
   }
 
-  async close(store: Store, conversation: Conversation, by: 'agent' | 'customer', agent?: StaffUser) {
-    await this.syncToAi(store, conversation).catch(() => undefined);
+  async function close(store: Store, conversation: Conversation, by: 'agent' | 'customer', agent?: StaffUser) {
+    await syncToAi(store, conversation).catch(() => undefined);
     const resolvedBy = conversation.handedOffAt ? 'agent' : 'ai';
-    const [updated] = await this.db
+    const [updated] = await db
       .update(conversations)
       .set({ status: 'closed', closedAt: new Date(), resolvedBy })
       .where(eq(conversations.id, conversation.id))
       .returning();
     if (by === 'agent') {
-      await this.addMessage(updated, 'system', 'This chat was closed. Send a message any time to start again.', { countMessage: false });
-      await this.tickets.solveForConversation(conversation.id);
+      await addMessage(updated, 'system', 'This chat was closed. Send a message any time to start again.', { countMessage: false });
+      await ticketsService.solveForConversation(conversation.id);
     }
-    this.widget.toConversation(conversation.id, 'status', { status: 'closed' });
-    this.inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
-    if (agent) await this.audit.record({ storeId: store.id, actorType: 'user', actorId: agent.id, action: 'conversation.closed', targetId: conversation.id });
+    widget.toConversation(conversation.id, 'status', { status: 'closed' });
+    inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
+    if (agent)
+      await audit.record({
+        storeId: store.id,
+        actorType: 'user',
+        actorId: agent.id,
+        action: 'conversation.closed',
+        targetId: conversation.id,
+      });
     return updated;
   }
 
-  async assign(store: Store, conversation: Conversation, agentId: string | null) {
-    const [updated] = await this.db.update(conversations).set({ assignedAgentId: agentId }).where(eq(conversations.id, conversation.id)).returning();
-    if (agentId) await this.tickets.assignForConversation(conversation.id, agentId);
-    this.inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
+  async function assign(store: Store, conversation: Conversation, agentId: string | null) {
+    const [updated] = await db
+      .update(conversations)
+      .set({ assignedAgentId: agentId })
+      .where(eq(conversations.id, conversation.id))
+      .returning();
+    if (agentId) await ticketsService.assignForConversation(conversation.id, agentId);
+    inbox.toStore(store.id, 'conversation.updated', conversationView(updated));
     return updated;
   }
 
-  async rate(conversation: Conversation, score: number, comment?: string) {
-    await this.db.update(conversations).set({ csat: score, csatComment: comment ?? null }).where(eq(conversations.id, conversation.id));
-    this.inbox.toStore(conversation.storeId, 'conversation.updated', { id: conversation.id, csat: score });
+  async function rate(conversation: Conversation, score: number, comment?: string) {
+    await db
+      .update(conversations)
+      .set({ csat: score, csatComment: comment ?? null })
+      .where(eq(conversations.id, conversation.id));
+    inbox.toStore(conversation.storeId, 'conversation.updated', {
+      id: conversation.id,
+      csat: score,
+    });
   }
 
   /** Mark a confirmation card on an earlier message as answered. */
-  async markConfirmation(conversationId: string, confirmationId: string, state: 'approved' | 'rejected' | 'failed') {
-    const rows = await this.db
+  async function markConfirmation(conversationId: string, confirmationId: string, state: 'approved' | 'rejected' | 'failed') {
+    const rows = await db
       .select()
       .from(messages)
       .where(and(eq(messages.conversationId, conversationId), sql`${messages.cards} @> ${JSON.stringify([{ confirmationId }])}::jsonb`));
     for (const row of rows) {
       const cards = row.cards.map((c) => (c.confirmationId === confirmationId ? { ...c, state } : c));
-      await this.db.update(messages).set({ cards }).where(eq(messages.id, row.id));
+      await db.update(messages).set({ cards }).where(eq(messages.id, row.id));
     }
   }
+  return {
+    shopper,
+    get,
+    getForCustomer,
+    messages: listMessages,
+    monthlyUsage,
+    start,
+    addMessage,
+    customerMessage,
+    requestHandoff,
+    receiveHandoff,
+    takeover,
+    agentReply,
+    release,
+    close,
+    assign,
+    rate,
+    markConfirmation,
+  };
 }
+
+export type ConversationsService = ReturnType<typeof createConversationsService>;

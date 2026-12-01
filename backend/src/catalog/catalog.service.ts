@@ -1,5 +1,3 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
 import { and, desc, eq, ilike, inArray, lte, or, type SQL, sql } from 'drizzle-orm';
 import { type Database, isUniqueViolation } from '../db/database.js';
 import {
@@ -16,6 +14,9 @@ import {
 } from '../db/schema.js';
 import { parseCsv } from './csv.js';
 import { toMinor } from './views.js';
+import { ConflictError, NotFoundError } from '../http/errors.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface ProductInput {
   sku: string;
@@ -46,15 +47,13 @@ export interface OrderInput {
 const like = (s: string) => `%${s.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
 
 /** Products, orders and customers as the dashboard (and imports) manage them. */
-@Injectable()
-export class CatalogService {
-  constructor(@InjectDrizzle() private readonly db: Database) {}
+export function createCatalogService(db: Database) {
 
   // --- products ---------------------------------------------------------------------
 
-  async listProducts(store: Store, q?: string) {
+  async function listProducts(store: Store, q?: string) {
     const filter = q ? or(ilike(products.title, like(q)), ilike(products.sku, like(q)), ilike(products.category, like(q))) : undefined;
-    return this.db
+    return db
       .select()
       .from(products)
       .where(and(eq(products.storeId, store.id), filter))
@@ -66,7 +65,7 @@ export class CatalogService {
    * Shopper-facing search for the AI: every word of the query is matched against
    * title, SKU, category and description; products matching more words rank first.
    */
-  async searchProducts(store: Store, query: string, limit: number, maxPrice?: number) {
+  async function searchProducts(store: Store, query: string, limit: number, maxPrice?: number) {
     const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}-]{2,}/gu) ?? [])].slice(0, 8);
     if (!words.length) return [];
     const hits = words.map(
@@ -79,7 +78,7 @@ export class CatalogService {
     const score = sql<number>`(${sql.join(hits, sql` + `)})`;
     const conditions: SQL[] = [eq(products.storeId, store.id), eq(products.active, true), sql`${score} > 0`];
     if (maxPrice !== undefined) conditions.push(lte(products.priceMinor, toMinor(maxPrice)));
-    return this.db
+    return db
       .select()
       .from(products)
       .where(and(...conditions))
@@ -87,13 +86,13 @@ export class CatalogService {
       .limit(limit);
   }
 
-  async getProduct(store: Store, id: string) {
-    const [product] = await this.db.select().from(products).where(and(eq(products.id, id), eq(products.storeId, store.id)));
-    if (!product) throw new NotFoundException('Product not found.');
+  async function getProduct(store: Store, id: string) {
+    const [product] = await db.select().from(products).where(and(eq(products.id, id), eq(products.storeId, store.id)));
+    if (!product) throw new NotFoundError('Product not found.');
     return product;
   }
 
-  private productValues(store: Store, p: ProductInput) {
+  function productValues(store: Store, p: ProductInput) {
     return {
       storeId: store.id,
       sku: p.sku,
@@ -108,46 +107,46 @@ export class CatalogService {
     };
   }
 
-  async createProduct(store: Store, input: ProductInput) {
+  async function createProduct(store: Store, input: ProductInput) {
     try {
-      const [product] = await this.db.insert(products).values(this.productValues(store, input)).returning();
+      const [product] = await db.insert(products).values(productValues(store, input)).returning();
       return product;
     } catch (error) {
-      if (isUniqueViolation(error)) throw new ConflictException(`A product with SKU ${input.sku} already exists.`);
+      if (isUniqueViolation(error)) throw new ConflictError(`A product with SKU ${input.sku} already exists.`);
       throw error;
     }
   }
 
-  async updateProduct(store: Store, id: string, input: Partial<ProductInput>) {
+  async function updateProduct(store: Store, id: string, input: Partial<ProductInput>) {
     const changes: Record<string, unknown> = { ...input };
     if (input.price !== undefined) {
       changes.priceMinor = toMinor(input.price);
       delete changes.price;
     }
     try {
-      const [product] = await this.db
+      const [product] = await db
         .update(products)
         .set(changes)
         .where(and(eq(products.id, id), eq(products.storeId, store.id)))
         .returning();
-      if (!product) throw new NotFoundException('Product not found.');
+      if (!product) throw new NotFoundError('Product not found.');
       return product;
     } catch (error) {
-      if (isUniqueViolation(error)) throw new ConflictException(`A product with SKU ${input.sku} already exists.`);
+      if (isUniqueViolation(error)) throw new ConflictError(`A product with SKU ${input.sku} already exists.`);
       throw error;
     }
   }
 
-  async deleteProduct(store: Store, id: string) {
-    const deleted = await this.db.delete(products).where(and(eq(products.id, id), eq(products.storeId, store.id))).returning();
-    if (!deleted.length) throw new NotFoundException('Product not found.');
+  async function deleteProduct(store: Store, id: string) {
+    const deleted = await db.delete(products).where(and(eq(products.id, id), eq(products.storeId, store.id))).returning();
+    if (!deleted.length) throw new NotFoundError('Product not found.');
   }
 
   /** Insert or update by SKU. Returns how many rows were written. */
-  async upsertProducts(store: Store, items: ProductInput[]) {
+  async function upsertProducts(store: Store, items: ProductInput[]) {
     if (!items.length) return 0;
-    const rows = items.map((p) => this.productValues(store, p));
-    await this.db
+    const rows = items.map((p) => productValues(store, p));
+    await db
       .insert(products)
       .values(rows)
       .onConflictDoUpdate({
@@ -167,7 +166,7 @@ export class CatalogService {
   }
 
   /** CSV columns: sku,title,price[,description,category,stock,url,image_url,active]. */
-  async importProductsCsv(store: Store, csv: string) {
+  async function importProductsCsv(store: Store, csv: string) {
     const { rows, errors } = parseRows(csv, ['sku', 'title', 'price'], (r, line) => {
       const price = Number(r.price);
       if (!Number.isFinite(price) || price < 0) throw new Error(`line ${line}: price must be a number`);
@@ -183,32 +182,32 @@ export class CatalogService {
         active: r.active ? !['false', '0', 'no'].includes(r.active.toLowerCase()) : true,
       } satisfies ProductInput;
     });
-    const imported = await this.upsertProducts(store, rows);
+    const imported = await upsertProducts(store, rows);
     return { imported, errors };
   }
 
   // --- customers ----------------------------------------------------------------------
 
   /** The store's customer with this email, created if needed (imports, orders). */
-  async customerForEmail(store: Store, email: string, name?: string | null) {
+  async function customerForEmail(store: Store, email: string, name?: string | null) {
     const normalised = email.trim().toLowerCase();
-    const [existing] = await this.db
+    const [existing] = await db
       .select()
       .from(customers)
       .where(and(eq(customers.storeId, store.id), eq(customers.email, normalised)))
       .orderBy(customers.createdAt)
       .limit(1);
     if (existing) return existing;
-    const [created] = await this.db
+    const [created] = await db
       .insert(customers)
       .values({ storeId: store.id, email: normalised, name: name ?? null })
       .returning();
     return created;
   }
 
-  async listCustomers(store: Store, q?: string) {
+  async function listCustomers(store: Store, q?: string) {
     const filter = q ? or(ilike(customers.email, like(q)), ilike(customers.name, like(q))) : undefined;
-    return this.db
+    return db
       .select()
       .from(customers)
       .where(and(eq(customers.storeId, store.id), filter))
@@ -216,30 +215,31 @@ export class CatalogService {
       .limit(200);
   }
 
-  async getCustomer(store: Store, id: string) {
-    const [customer] = await this.db.select().from(customers).where(and(eq(customers.id, id), eq(customers.storeId, store.id)));
-    if (!customer) throw new NotFoundException('Customer not found.');
+  async function getCustomer(store: Store, id: string) {
+    if (!UUID.test(id)) throw new NotFoundError('Customer not found.');
+    const [customer] = await db.select().from(customers).where(and(eq(customers.id, id), eq(customers.storeId, store.id)));
+    if (!customer) throw new NotFoundError('Customer not found.');
     return customer;
   }
 
   // --- orders -------------------------------------------------------------------------
 
-  async listOrders(store: Store, filters: { q?: string; status?: OrderStatus; email?: string }) {
+  async function listOrders(store: Store, filters: { q?: string; status?: OrderStatus; email?: string }) {
     const conditions: (SQL | undefined)[] = [eq(orders.storeId, store.id)];
     if (filters.status) conditions.push(eq(orders.status, filters.status));
     if (filters.email) conditions.push(eq(orders.customerEmail, filters.email.toLowerCase()));
     if (filters.q) conditions.push(or(ilike(orders.orderNumber, like(filters.q)), ilike(orders.customerEmail, like(filters.q))));
-    return this.db.select().from(orders).where(and(...conditions)).orderBy(desc(orders.placedAt)).limit(200);
+    return db.select().from(orders).where(and(...conditions)).orderBy(desc(orders.placedAt)).limit(200);
   }
 
-  async getOrder(store: Store, id: string) {
-    const [order] = await this.db.select().from(orders).where(and(eq(orders.id, id), eq(orders.storeId, store.id)));
-    if (!order) throw new NotFoundException('Order not found.');
+  async function getOrder(store: Store, id: string) {
+    const [order] = await db.select().from(orders).where(and(eq(orders.id, id), eq(orders.storeId, store.id)));
+    if (!order) throw new NotFoundError('Order not found.');
     return order;
   }
 
-  async createOrder(store: Store, input: OrderInput) {
-    const customer = await this.customerForEmail(store, input.customerEmail, input.customerName);
+  async function createOrder(store: Store, input: OrderInput) {
+    const customer = await customerForEmail(store, input.customerEmail, input.customerName);
     const items: OrderItem[] = input.items.map((i) => ({
       sku: i.sku,
       title: i.title,
@@ -249,7 +249,7 @@ export class CatalogService {
     const status = input.status ?? 'confirmed';
     const now = new Date();
     try {
-      const [order] = await this.db
+      const [order] = await db
         .insert(orders)
         .values({
           storeId: store.id,
@@ -272,13 +272,13 @@ export class CatalogService {
         .returning();
       return order;
     } catch (error) {
-      if (isUniqueViolation(error)) throw new ConflictException(`Order #${input.orderNumber} already exists.`);
+      if (isUniqueViolation(error)) throw new ConflictError(`Order #${input.orderNumber} already exists.`);
       throw error;
     }
   }
 
   /** Staff edits: status (with its timestamp), tracking. */
-  async updateOrder(
+  async function updateOrder(
     store: Store,
     id: string,
     input: { status?: OrderStatus; paymentStatus?: PaymentStatus; carrier?: string | null; trackingNumber?: string | null; trackingUrl?: string | null },
@@ -288,17 +288,17 @@ export class CatalogService {
     if (input.status === 'shipped') changes.shippedAt = now;
     if (input.status === 'delivered') changes.deliveredAt = now;
     if (input.status === 'cancelled') changes.cancelledAt = now;
-    const [order] = await this.db
+    const [order] = await db
       .update(orders)
       .set(changes)
       .where(and(eq(orders.id, id), eq(orders.storeId, store.id)))
       .returning();
-    if (!order) throw new NotFoundException('Order not found.');
+    if (!order) throw new NotFoundError('Order not found.');
     return order;
   }
 
   /** CSV columns: order_number,email,sku,title,quantity,price[,name,status,carrier,tracking_number,city,pincode,placed_at]. One row per item. */
-  async importOrdersCsv(store: Store, csv: string) {
+  async function importOrdersCsv(store: Store, csv: string) {
     const { rows, errors } = parseRows(csv, ['order_number', 'email', 'sku', 'title', 'quantity', 'price'], (r) => r);
     const grouped = new Map<string, typeof rows>();
     for (const row of rows) grouped.set(row.order_number, [...(grouped.get(row.order_number) ?? []), row]);
@@ -306,7 +306,7 @@ export class CatalogService {
     for (const [number, lines] of grouped) {
       const first = lines[0];
       try {
-        await this.createOrder(store, {
+        await createOrder(store, {
           orderNumber: number,
           customerEmail: first.email,
           customerName: first.name,
@@ -327,8 +327,8 @@ export class CatalogService {
 
   // --- returns ------------------------------------------------------------------------
 
-  async listReturns(store: Store, status?: ReturnStatus) {
-    return this.db
+  async function listReturns(store: Store, status?: ReturnStatus) {
+    return db
       .select({ ret: returnRequests, orderNumber: orders.orderNumber, customerEmail: orders.customerEmail })
       .from(returnRequests)
       .innerJoin(orders, eq(orders.id, returnRequests.orderId))
@@ -337,24 +337,27 @@ export class CatalogService {
       .limit(200);
   }
 
-  async updateReturn(store: Store, id: string, status: ReturnStatus) {
-    const [updated] = await this.db
+  async function updateReturn(store: Store, id: string, status: ReturnStatus) {
+    const [updated] = await db
       .update(returnRequests)
       .set({ status })
       .where(and(eq(returnRequests.id, id), eq(returnRequests.storeId, store.id)))
       .returning();
-    if (!updated) throw new NotFoundException('Return not found.');
+    if (!updated) throw new NotFoundError('Return not found.');
     if (status === 'refunded') {
-      await this.db.update(orders).set({ status: 'returned', paymentStatus: 'refunded' }).where(eq(orders.id, updated.orderId));
+      await db.update(orders).set({ status: 'returned', paymentStatus: 'refunded' }).where(eq(orders.id, updated.orderId));
     }
     return updated;
   }
 
-  async returnsForOrders(orderIds: string[]) {
+  async function returnsForOrders(orderIds: string[]) {
     if (!orderIds.length) return [];
-    return this.db.select().from(returnRequests).where(inArray(returnRequests.orderId, orderIds));
+    return db.select().from(returnRequests).where(inArray(returnRequests.orderId, orderIds));
   }
+  return { listProducts, searchProducts, getProduct, createProduct, updateProduct, deleteProduct, upsertProducts, importProductsCsv, customerForEmail, listCustomers, getCustomer, listOrders, getOrder, createOrder, updateOrder, importOrdersCsv, listReturns, updateReturn, returnsForOrders };
 }
+
+export type CatalogService = ReturnType<typeof createCatalogService>;
 
 function parseRows<T>(
   csv: string,

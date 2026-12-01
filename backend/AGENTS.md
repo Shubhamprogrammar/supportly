@@ -1,32 +1,30 @@
 # AGENTS.md
 
-## NestJS
+Supportly's backend: **Express 5 + TypeScript** (ESM), PostgreSQL through **Drizzle ORM**, Redis, Socket.IO.
 
-This app's version of NestJS is likely newer than what you know. https://docs.nestjs.com/llms.txt indexes its documentation, with a markdown page per chapter.
+## Layout
 
-The official NestJS agent skills are installed with `npx @nestjs/skills add --agent all`, which also updates them: the mistakes agents make in Nest apps, with recipes checked on the released packages. An agent loads a skill when a task matches it.
+- `src/server.ts`: entry point. Loads `.env`, runs migrations (unless `MIGRATE_ON_START=false`), builds the context, starts HTTP, Socket.IO and the voice WebSocket proxy, shuts down gracefully.
+- `src/context.ts`: the composition root. Every service is created once here by its factory, in dependency order. There is no DI container: a new service takes its dependencies as factory parameters and gets added here.
+- `src/app.ts`: the Express app. Middleware order and where each router is mounted (machine routes → rate limit → session → public → signed-in).
+- `src/http/`: shared HTTP pieces: `handle()` (route wrapper: return the body; POST defaults to 201), `body()/param()/query()` (Zod validation → 400), error classes and the error handler (`{ error: { code, message, details? } }`), `currentUser/currentStore/currentRole`, `limit()`, `createLogger()`.
+- `src/<feature>/`: `*.routes.ts` (an Express router factory taking `Pick<AppContext, ...>`), `*.service.ts` (business logic), `*.schemas.ts` (Zod).
+- `src/db/schema.ts`: the Drizzle schema. `npm run db:generate` writes a migration into `drizzle/`.
 
-Nest has first-party packages for these, so check them before adding another library or writing your own:
+## Conventions
 
-- Databases: [`@nestjs/typeorm`](https://docs.nestjs.com/data/typeorm.md), [`@nestjs/drizzle`](https://docs.nestjs.com/data/drizzle.md), [`@nestjs/mongoose`](https://docs.nestjs.com/data/mongodb.md), [`@nestjs/sequelize`](https://docs.nestjs.com/data/sequelize.md).
-- OpenAPI: [`@nestjs/swagger`](https://docs.nestjs.com/openapi/introduction.md). GraphQL: [`@nestjs/graphql`](https://docs.nestjs.com/graphql/quick-start.md). WebSockets: [`@nestjs/websockets`](https://docs.nestjs.com/websockets/gateways.md). Microservices: [`@nestjs/microservices`](https://docs.nestjs.com/microservices/basics.md).
-- Sign-in: [`@nestjs/authentication`](https://docs.nestjs.com/security/authentication.md). Permissions: [`@nestjs/authorization`](https://docs.nestjs.com/security/authorization.md). Rate limiting: [`@nestjs/throttler`](https://docs.nestjs.com/security/rate-limiting.md).
-- Configuration: [`@nestjs/config`](https://docs.nestjs.com/application/configuration.md). Caching: [`@nestjs/cache-manager`](https://docs.nestjs.com/data/caching.md). Health checks: [`@nestjs/terminus`](https://docs.nestjs.com/reliability/terminus.md). Events inside the app: [`@nestjs/event-emitter`](https://docs.nestjs.com/application/events.md).
-- Email: [`@nestjs/mail`](https://docs.nestjs.com/application/mail.md). Files, S3 included: [`@nestjs/storage`](https://docs.nestjs.com/application/file-storage.md). Translations: [`@nestjs/i18n`](https://docs.nestjs.com/application/i18n.md).
-- Retries, timeouts and circuit breakers: [`@nestjs/resilience`](https://docs.nestjs.com/reliability/resilience.md).
-- Idempotency keys: [`@nestjs/idempotency`](https://docs.nestjs.com/reliability/idempotency.md). Transactional outbox: [`@nestjs/outbox`](https://docs.nestjs.com/reliability/outbox.md). Sending and receiving webhooks: [`@nestjs/webhooks`](https://docs.nestjs.com/http/webhooks.md).
-- Queues: [`@nestjs/bullmq`](https://docs.nestjs.com/application/queues.md). Scheduled jobs: [`@nestjs/schedule`](https://docs.nestjs.com/application/task-scheduling.md).
-- Running a scheduled job on one instance, and locks: [`@nestjs/locks`](https://docs.nestjs.com/reliability/locks.md). Processes that take days: [`@nestjs/workflows`](https://docs.nestjs.com/reliability/workflows.md).
-- Language models, tools and agents: [`@nestjs/ai`](https://docs.nestjs.com/ai/overview.md). MCP servers: [`@nestjs/mcp`](https://docs.nestjs.com/mcp/overview.md).
+- **Functions, not classes:** a service is a factory, `export function createCatalogService(db: Database) { ...; return { listProducts, ... }; }`, plus `export type CatalogService = ReturnType<typeof createCatalogService>`. Helpers it doesn't return are private. No `this`. The only classes are the error types in `src/http/errors.ts` (the error handler needs `instanceof`).
 
-Validation works with Zod, Valibot, ArkType or any other Standard Schema library, with no classes or decorator metadata: `StandardSchemaValidationPipe` with `@Body({ schema })` or `@Param('id', { schema })` (https://docs.nestjs.com/application/validation.md). `class-validator` still works, through `ValidationPipe`.
+- **Layers:** a route validates input, calls a service and shapes the response (view functions such as `storeView`, `conversationView`). It never queries the database; services do. Services never import Express or read the request. The one exception is the readiness probe's `select 1` in `health.routes.ts`.
 
-`NodeAdapter` from `@nestjs/platform-node` is the fastest HTTP adapter, ahead of Fastify (https://docs.nestjs.com/http/performance.md).
+- Relative imports end in `.js`; use `import.meta.dirname`, not `__dirname`.
+- Store routes: `Router({ mergeParams: true })` mounted under `/stores/:storeId`, each route declaring its least role: `router.get('/x', storeRole('agent'), handle(...))`. A store the caller isn't a member of is a 404.
+- Throw `NotFoundError`, `BadRequestError`, `AppException(status, code, message)` etc. from services and routes; never send error JSON by hand.
+- Dashboard auth is a Postgres-backed session cookie (`src/auth/sessions.ts`). The cookie is ignored on cross-site writes (CSRF).
+- The AI service is reached only through `src/ai/ai-client.service.ts`. Its calls back to us go to `/internal/...` with `X-Internal-Key`.
 
-A route handler can return a web `Response`, a `ReadableStream` or an async generator, and Nest streams it as it's produced (https://docs.nestjs.com/http/streaming-responses.md).
+## Checks
 
-Nest's packages are ESM only, and this project is ESM too: relative imports end in `.js`, `__dirname` doesn't exist (use `import.meta.dirname`), and tests run on Vitest, so mocks are `vi.fn()`, not `jest.fn()`.
+`npm run typecheck`, `npm run lint`, `npm test` (Vitest; `test/api.spec.ts` needs the `support_test` database and Redis from `docker compose up -d backend-db redis`), `npm run build`.
 
-In this project, `src/main.ts` creates the app and listens on `PORT` (4000 by default), `src/app.module.ts` is the root module that imports the others, and `AppController` and `AppService` are samples. Unit tests sit beside the code as `*.spec.ts` and the e2e test is in `test/`; Vitest runs them (`npm test`, `npm run test:e2e`).
-
-When a task says how to test, follow it. When it says nothing, cover the behaviour you change with focused tests rather than adding broad e2e suites.
+When a task says how to test, follow it. Otherwise cover the behaviour you change with focused tests.

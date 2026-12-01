@@ -2,14 +2,15 @@
 
 import { useParams } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Chat } from "@/components/widget/chat";
+import { Chat, tokenKey } from "@/components/widget/chat";
 
 type Identity = { email: string; name?: string; hash: string };
 
 /**
  * The widget's chat panel, loaded in an iframe by /widget/loader.js on a store's site.
  * The host page can pass a signed identity (window.SupportWidget.identity); the
- * loader forwards it here with postMessage.
+ * loader forwards it here with postMessage. After the host site's sign-out it passes
+ * `reset`, and the saved session is forgotten before the chat starts.
  */
 export default function WidgetPage() {
   const { key } = useParams<{ key: string }>();
@@ -25,6 +26,13 @@ export default function WidgetPage() {
     if (window.parent === window) return;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window.parent || event.data?.type !== "supportly:config") return;
+      if (event.data.reset === true) {
+        try {
+          localStorage.removeItem(tokenKey(key));
+        } catch {
+          // storage blocked: nothing saved to forget
+        }
+      }
       const id = event.data.identity;
       setIdentity(id && typeof id.email === "string" && typeof id.hash === "string" ? id : null);
     };
@@ -35,7 +43,7 @@ export default function WidgetPage() {
       window.removeEventListener("message", onMessage);
       clearTimeout(fallback);
     };
-  }, []);
+  }, [key]);
 
   if (embedded === null) return null;
   return (

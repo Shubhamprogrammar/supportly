@@ -1,16 +1,14 @@
-import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { InjectDrizzle } from '@nestjs/drizzle';
 import { and, count, eq, gt, isNull } from 'drizzle-orm';
-import { AiClient } from '../ai/ai-client.service.js';
+import type { AiClient } from '../ai/ai-client.service.js';
 import type { StaffUser } from '../auth/auth.types.js';
-import { UsersRepository } from '../auth/users.repository.js';
-import { AuditService } from '../common/audit.service.js';
+import type { UsersRepository } from '../auth/users.repository.js';
+import type { AuditService } from '../common/audit.service.js';
 import { randomToken, sha256 } from '../common/crypto.js';
-import { MailService } from '../common/mail.service.js';
+import type { MailService } from '../common/mail.service.js';
 import { config } from '../config.js';
 import { type Database, isUniqueViolation } from '../db/database.js';
 import { invites, memberships, type Role, type Store, stores, users } from '../db/schema.js';
-import { DemoDataService } from '../catalog/demo-data.service.js';
+import type { DemoDataService } from '../catalog/demo-data.service.js';
 import { DEFAULT_AI_SETTINGS, DEFAULT_WIDGET_SETTINGS, PLAN_LIMITS } from './defaults.js';
 import type { z } from 'zod';
 import type {
@@ -19,8 +17,11 @@ import type {
   updateStoreSchema,
   widgetSettingsSchema,
 } from './stores.schemas.js';
+import { ConflictError, ForbiddenError, NotFoundError } from '../http/errors.js';
+import { createLogger } from '../http/logger.js';
 
 const INVITE_DAYS = 7;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** What the dashboard sees of a store (secrets only for admins, see `view`). */
 export function storeView(store: Store, role: Role) {
@@ -45,21 +46,20 @@ export function storeView(store: Store, role: Role) {
   };
 }
 
-@Injectable()
-export class StoresService {
-  private readonly logger = new Logger(StoresService.name);
+export function createStoresService(db: Database, ai: AiClient, audit: AuditService, mail: MailService, usersRepo: UsersRepository, demo: DemoDataService) {
+  const logger = createLogger('Stores');
 
-  constructor(
-    @InjectDrizzle() private readonly db: Database,
-    private readonly ai: AiClient,
-    private readonly audit: AuditService,
-    private readonly mail: MailService,
-    private readonly usersRepo: UsersRepository,
-    private readonly demo: DemoDataService,
-  ) {}
 
-  async listMine(user: StaffUser) {
-    const rows = await this.db
+  /** A store by id (for the AI service and webhooks, which aren't members). Malformed ids are simply not found. */
+  async function findById(id: string): Promise<Store> {
+    if (!UUID.test(id)) throw new NotFoundError('Store not found.');
+    const [store] = await db.select().from(stores).where(eq(stores.id, id));
+    if (!store) throw new NotFoundError('Store not found.');
+    return store;
+  }
+
+  async function listMine(user: StaffUser) {
+    const rows = await db
       .select({ store: stores, role: memberships.role })
       .from(memberships)
       .innerJoin(stores, eq(stores.id, memberships.storeId))
@@ -68,8 +68,8 @@ export class StoresService {
     return rows.map((r) => storeView(r.store, r.role));
   }
 
-  async create(user: StaffUser, input: z.infer<typeof createStoreSchema>) {
-    const store = await this.db.transaction(async (tx) => {
+  async function create(user: StaffUser, input: z.infer<typeof createStoreSchema>) {
+    const store = await db.transaction(async (tx) => {
       const [created] = await tx
         .insert(stores)
         .values({
@@ -88,14 +88,14 @@ export class StoresService {
       await tx.insert(memberships).values({ storeId: created.id, userId: user.id, role: 'owner' });
       return created;
     });
-    await this.audit.record({ storeId: store.id, actorType: 'user', actorId: user.id, action: 'store.created' });
-    if (input.withDemoData) await this.demo.seed(store);
+    await audit.record({ storeId: store.id, actorType: 'user', actorId: user.id, action: 'store.created' });
+    if (input.withDemoData) await demo.seed(store);
     return storeView(store, 'owner');
   }
 
-  async update(store: Store, user: StaffUser, input: z.infer<typeof updateStoreSchema>) {
-    const [updated] = await this.db.update(stores).set(input).where(eq(stores.id, store.id)).returning();
-    await this.audit.record({
+  async function update(store: Store, user: StaffUser, input: z.infer<typeof updateStoreSchema>) {
+    const [updated] = await db.update(stores).set(input).where(eq(stores.id, store.id)).returning();
+    await audit.record({
       storeId: store.id,
       actorType: 'user',
       actorId: user.id,
@@ -105,10 +105,10 @@ export class StoresService {
     return updated;
   }
 
-  async updateAiSettings(store: Store, user: StaffUser, input: z.infer<typeof aiSettingsSchema>) {
+  async function updateAiSettings(store: Store, user: StaffUser, input: z.infer<typeof aiSettingsSchema>) {
     const aiSettings = { ...store.aiSettings, ...input };
-    const [updated] = await this.db.update(stores).set({ aiSettings }).where(eq(stores.id, store.id)).returning();
-    await this.audit.record({
+    const [updated] = await db.update(stores).set({ aiSettings }).where(eq(stores.id, store.id)).returning();
+    await audit.record({
       storeId: store.id,
       actorType: 'user',
       actorId: user.id,
@@ -118,65 +118,65 @@ export class StoresService {
     return updated;
   }
 
-  async updateWidgetSettings(store: Store, input: z.infer<typeof widgetSettingsSchema>) {
+  async function updateWidgetSettings(store: Store, input: z.infer<typeof widgetSettingsSchema>) {
     const widgetSettings = { ...store.widgetSettings, ...input };
-    const [updated] = await this.db.update(stores).set({ widgetSettings }).where(eq(stores.id, store.id)).returning();
+    const [updated] = await db.update(stores).set({ widgetSettings }).where(eq(stores.id, store.id)).returning();
     return updated;
   }
 
   /** New widget key (the old snippet stops working) or identity secret. */
-  async rotate(store: Store, user: StaffUser, what: 'widgetKey' | 'identitySecret') {
+  async function rotate(store: Store, user: StaffUser, what: 'widgetKey' | 'identitySecret') {
     const value = what === 'widgetKey' ? `pk_${randomToken(18)}` : randomToken(32);
-    const [updated] = await this.db.update(stores).set({ [what]: value }).where(eq(stores.id, store.id)).returning();
-    await this.audit.record({ storeId: store.id, actorType: 'user', actorId: user.id, action: `store.${what}_rotated` });
+    const [updated] = await db.update(stores).set({ [what]: value }).where(eq(stores.id, store.id)).returning();
+    await audit.record({ storeId: store.id, actorType: 'user', actorId: user.id, action: `store.${what}_rotated` });
     return updated;
   }
 
-  async remove(store: Store, user: StaffUser) {
-    await this.db.delete(stores).where(eq(stores.id, store.id));
-    await this.ai.deleteStoreKnowledge(store.id);
-    this.logger.log(`store ${store.id} deleted by ${user.id}`);
+  async function remove(store: Store, user: StaffUser) {
+    await db.delete(stores).where(eq(stores.id, store.id));
+    await ai.deleteStoreKnowledge(store.id);
+    logger.log(`store ${store.id} deleted by ${user.id}`);
   }
 
   // --- team ---------------------------------------------------------------------------
 
-  async members(store: Store) {
-    const rows = await this.db
+  async function members(store: Store) {
+    const rows = await db
       .select({ id: users.id, email: users.email, name: users.name, role: memberships.role, joinedAt: memberships.createdAt })
       .from(memberships)
       .innerJoin(users, eq(users.id, memberships.userId))
       .where(eq(memberships.storeId, store.id))
       .orderBy(memberships.createdAt);
-    const pending = await this.db
+    const pending = await db
       .select({ id: invites.id, email: invites.email, role: invites.role, expiresAt: invites.expiresAt })
       .from(invites)
       .where(and(eq(invites.storeId, store.id), isNull(invites.acceptedAt), gt(invites.expiresAt, new Date())));
     return { members: rows, invites: pending };
   }
 
-  private async seatsUsed(storeId: string) {
-    const [{ n }] = await this.db.select({ n: count() }).from(memberships).where(eq(memberships.storeId, storeId));
+  async function seatsUsed(storeId: string) {
+    const [{ n }] = await db.select({ n: count() }).from(memberships).where(eq(memberships.storeId, storeId));
     return n;
   }
 
-  async invite(store: Store, by: StaffUser, email: string, role: Role) {
-    if ((await this.seatsUsed(store.id)) >= PLAN_LIMITS[store.plan].seats) {
-      throw new ForbiddenException(`Your ${PLAN_LIMITS[store.plan].label} plan includes ${PLAN_LIMITS[store.plan].seats} seats. Upgrade to add more.`);
+  async function invite(store: Store, by: StaffUser, email: string, role: Role) {
+    if ((await seatsUsed(store.id)) >= PLAN_LIMITS[store.plan].seats) {
+      throw new ForbiddenError(`Your ${PLAN_LIMITS[store.plan].label} plan includes ${PLAN_LIMITS[store.plan].seats} seats. Upgrade to add more.`);
     }
-    const existing = await this.usersRepo.findByEmail(email);
+    const existing = await usersRepo.findByEmail(email);
     if (existing) {
       // Already has an account: add them straight away.
       try {
-        await this.db.insert(memberships).values({ storeId: store.id, userId: existing.id, role });
+        await db.insert(memberships).values({ storeId: store.id, userId: existing.id, role });
       } catch (error) {
-        if (isUniqueViolation(error)) throw new ConflictException('They are already a member of this store.');
+        if (isUniqueViolation(error)) throw new ConflictError('They are already a member of this store.');
         throw error;
       }
-      await this.mail.send(email, `You've been added to ${store.name}`, `${by.name} added you to ${store.name} as ${role}.\n\nSign in: ${config().WEB_ORIGIN}/login`);
+      await mail.send(email, `You've been added to ${store.name}`, `${by.name} added you to ${store.name} as ${role}.\n\nSign in: ${config().WEB_ORIGIN}/login`);
       return { added: true as const };
     }
     const token = randomToken(24);
-    await this.db.insert(invites).values({
+    await db.insert(invites).values({
       storeId: store.id,
       email,
       role,
@@ -185,63 +185,66 @@ export class StoresService {
       expiresAt: new Date(Date.now() + INVITE_DAYS * 86_400_000),
     });
     const link = `${config().WEB_ORIGIN}/invite/${token}`;
-    await this.mail.send(email, `Join ${store.name} on the support dashboard`, `${by.name} invited you to help with support at ${store.name}.\n\nAccept the invite (valid ${INVITE_DAYS} days): ${link}`);
-    await this.audit.record({ storeId: store.id, actorType: 'user', actorId: by.id, action: 'team.invited', details: { email, role } });
+    await mail.send(email, `Join ${store.name} on the support dashboard`, `${by.name} invited you to help with support at ${store.name}.\n\nAccept the invite (valid ${INVITE_DAYS} days): ${link}`);
+    await audit.record({ storeId: store.id, actorType: 'user', actorId: by.id, action: 'team.invited', details: { email, role } });
     // The link is returned too, so it can be shared directly when email isn't set up.
-    return { added: false as const, inviteLink: this.mail.configured ? undefined : link };
+    return { added: false as const, inviteLink: mail.configured ? undefined : link };
   }
 
-  async acceptInvite(user: StaffUser, token: string) {
-    const [invite] = await this.db
+  async function acceptInvite(user: StaffUser, token: string) {
+    const [pending] = await db
       .select()
       .from(invites)
       .where(and(eq(invites.tokenHash, sha256(token)), isNull(invites.acceptedAt), gt(invites.expiresAt, new Date())));
-    if (!invite) throw new NotFoundException('This invite is invalid or has expired.');
-    if (invite.email !== user.email) {
-      throw new ForbiddenException(`This invite is for ${invite.email}. Sign in with that email to accept it.`);
+    if (!pending) throw new NotFoundError('This invite is invalid or has expired.');
+    if (pending.email !== user.email) {
+      throw new ForbiddenError(`This invite is for ${pending.email}. Sign in with that email to accept it.`);
     }
-    await this.db.transaction(async (tx) => {
-      await tx.update(invites).set({ acceptedAt: new Date() }).where(eq(invites.id, invite.id));
-      await tx.insert(memberships).values({ storeId: invite.storeId, userId: user.id, role: invite.role }).onConflictDoNothing();
+    await db.transaction(async (tx) => {
+      await tx.update(invites).set({ acceptedAt: new Date() }).where(eq(invites.id, pending.id));
+      await tx.insert(memberships).values({ storeId: pending.storeId, userId: user.id, role: pending.role }).onConflictDoNothing();
     });
-    return { storeId: invite.storeId };
+    return { storeId: pending.storeId };
   }
 
-  async revokeInvite(store: Store, inviteId: string) {
-    const deleted = await this.db.delete(invites).where(and(eq(invites.id, inviteId), eq(invites.storeId, store.id))).returning();
-    if (!deleted.length) throw new NotFoundException('Invite not found.');
+  async function revokeInvite(store: Store, inviteId: string) {
+    const deleted = await db.delete(invites).where(and(eq(invites.id, inviteId), eq(invites.storeId, store.id))).returning();
+    if (!deleted.length) throw new NotFoundError('Invite not found.');
   }
 
-  async changeRole(store: Store, by: StaffUser, userId: string, role: Role) {
-    await this.ensureNotLastOwner(store.id, userId, role);
-    const updated = await this.db
+  async function changeRole(store: Store, by: StaffUser, userId: string, role: Role) {
+    await ensureNotLastOwner(store.id, userId, role);
+    const updated = await db
       .update(memberships)
       .set({ role })
       .where(and(eq(memberships.storeId, store.id), eq(memberships.userId, userId)))
       .returning();
-    if (!updated.length) throw new NotFoundException('Member not found.');
-    await this.audit.record({ storeId: store.id, actorType: 'user', actorId: by.id, action: 'team.role_changed', targetId: userId, details: { role } });
+    if (!updated.length) throw new NotFoundError('Member not found.');
+    await audit.record({ storeId: store.id, actorType: 'user', actorId: by.id, action: 'team.role_changed', targetId: userId, details: { role } });
   }
 
-  async removeMember(store: Store, by: StaffUser, userId: string) {
-    await this.ensureNotLastOwner(store.id, userId, null);
-    const deleted = await this.db
+  async function removeMember(store: Store, by: StaffUser, userId: string) {
+    await ensureNotLastOwner(store.id, userId, null);
+    const deleted = await db
       .delete(memberships)
       .where(and(eq(memberships.storeId, store.id), eq(memberships.userId, userId)))
       .returning();
-    if (!deleted.length) throw new NotFoundException('Member not found.');
-    await this.audit.record({ storeId: store.id, actorType: 'user', actorId: by.id, action: 'team.removed', targetId: userId });
+    if (!deleted.length) throw new NotFoundError('Member not found.');
+    await audit.record({ storeId: store.id, actorType: 'user', actorId: by.id, action: 'team.removed', targetId: userId });
   }
 
   /** A store must always keep at least one owner. */
-  private async ensureNotLastOwner(storeId: string, userId: string, newRole: Role | null) {
+  async function ensureNotLastOwner(storeId: string, userId: string, newRole: Role | null) {
     if (newRole === 'owner') return;
-    const owners = await this.db
+    const owners = await db
       .select({ userId: memberships.userId })
       .from(memberships)
       .where(and(eq(memberships.storeId, storeId), eq(memberships.role, 'owner')));
     if (owners.length === 1 && owners[0].userId === userId) {
-      throw new ConflictException('A store needs at least one owner. Make someone else owner first.');
+      throw new ConflictError('A store needs at least one owner. Make someone else owner first.');
     }
   }
+  return { findById, listMine, create, update, updateAiSettings, updateWidgetSettings, rotate, remove, members, invite, acceptInvite, revokeInvite, changeRole, removeMember };
 }
+
+export type StoresService = ReturnType<typeof createStoresService>;

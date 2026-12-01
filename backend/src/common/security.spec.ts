@@ -1,8 +1,8 @@
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { verifyStripeSignature } from '../billing/billing.module.js';
+import { verifyStripeSignature } from '../billing/billing.service.js';
 import { cardsFrom } from '../conversations/conversations.service.js';
-import { mapOrderStatus, mapProduct, verifyShopifyHmac } from '../integrations/shopify.module.js';
+import { mapOrderStatus, mapProduct, verifyShopifyHmac } from '../integrations/shopify.service.js';
 import { decrypt, encrypt, hmacHex, safeEqual } from './crypto.js';
 
 describe('crypto', () => {

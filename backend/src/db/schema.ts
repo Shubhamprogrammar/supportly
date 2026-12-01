@@ -425,6 +425,24 @@ export const auditLogs = pgTable(
   (t) => [index('audit_logs_store_idx').on(t.storeId, t.createdAt)],
 );
 
+export type IntegrationKind = 'shopify' | 'store_api' | 'live_lookup';
+
+/** Live order lookup: orders are fetched from the store's own API when a shopper asks (docs/live-lookup.md). */
+export interface LiveLookupConfig {
+  baseUrl: string;
+  enabled: boolean;
+  /** AES-256-GCM encrypted signing secret (see common/crypto.ts); shown to the store once. */
+  secretEncrypted: string;
+}
+
+/** The Store API key of a custom website: only its SHA-256 is kept; the key is shown once. */
+export interface StoreApiConfig {
+  keyHash: string;
+  /** The first characters, to recognise the key in the dashboard (`sk_AbC1…`). */
+  keyPrefix: string;
+  createdBy: string;
+}
+
 export interface ShopifyConfig {
   shopDomain: string;
   /** AES-256-GCM encrypted Admin API access token (see common/crypto.ts). */
@@ -440,8 +458,8 @@ export const integrations = pgTable(
     storeId: uuid('store_id')
       .notNull()
       .references(() => stores.id, { onDelete: 'cascade' }),
-    kind: text().$type<'shopify'>().notNull(),
-    config: jsonb().$type<ShopifyConfig>().notNull(),
+    kind: text().$type<IntegrationKind>().notNull(),
+    config: jsonb().$type<ShopifyConfig | StoreApiConfig | LiveLookupConfig>().notNull(),
     status: text().$type<'connected' | 'error'>().notNull().default('connected'),
     lastSyncAt: ts('last_sync_at'),
     lastError: text('last_error'),
