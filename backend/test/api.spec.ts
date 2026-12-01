@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createPasswordHasher } from '../src/auth/password.js';
 import { createContext } from '../src/context.js';
-import { createDatabase, runMigrations } from '../src/db/database.js';
+import { createDatabase } from '../src/db/database.js';
 
 /**
  * The HTTP API against a real PostgreSQL test database (TEST_DATABASE_URL, by default
@@ -24,10 +24,6 @@ function signUp(email = `owner-${randomUUID()}@test.dev`) {
     .send({ email, name: 'Owner', password: 'a-good-password' })
     .then((res) => ({ agent, res, email }));
 }
-
-beforeAll(async () => {
-  await runMigrations(database.db);
-});
 
 afterAll(async () => {
   await ctx.redis.close();

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
 import { createPasswordHasher } from '../src/auth/password.js';
 import { createContext } from '../src/context.js';
-import { createDatabase, runMigrations } from '../src/db/database.js';
+import { createDatabase } from '../src/db/database.js';
 import { customers } from '../src/db/schema.js';
 
 /**
@@ -46,7 +46,6 @@ function verified(method: string, target: string, body: string, headers: Record<
 }
 
 beforeAll(async () => {
-  await runMigrations(database.db);
   store = createServer((req, res) => {
     let body = '';
     req.on('data', (c) => (body += c));

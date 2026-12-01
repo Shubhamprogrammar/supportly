@@ -63,14 +63,21 @@ def upgrade() -> None:
         sa.Column("title", sa.String(length=300), nullable=False),
         sa.Column(
             "source_type",
-            sa.Enum("file", "url", "text", name="knowledgesourcetype", native_enum=False, length=32),
+            sa.Enum(
+                "file", "url", "text", name="knowledgesourcetype", native_enum=False, length=32
+            ),
             nullable=False,
         ),
         sa.Column("source_ref", sa.String(length=2000), nullable=True),
         sa.Column(
             "status",
             sa.Enum(
-                "processing", "ready", "failed", name="knowledgestatus", native_enum=False, length=32
+                "processing",
+                "ready",
+                "failed",
+                name="knowledgestatus",
+                native_enum=False,
+                length=32,
             ),
             nullable=False,
         ),
@@ -81,10 +88,16 @@ def upgrade() -> None:
         sa.Column("times_used", sa.Integer(), server_default="0", nullable=False),
         sa.Column("id", sa.UUID(), nullable=False),
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_kb_documents")),
     )
@@ -110,7 +123,10 @@ def upgrade() -> None:
         ),
         sa.Column("id", sa.UUID(), nullable=False),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
         sa.ForeignKeyConstraint(
             ["document_id"],
@@ -122,9 +138,7 @@ def upgrade() -> None:
     )
     op.create_index("ix_kb_chunks_store_id", "kb_chunks", ["store_id"])
     op.create_index("ix_kb_chunks_document_id_position", "kb_chunks", ["document_id", "position"])
-    op.create_index(
-        "ix_kb_chunks_search", "kb_chunks", ["search_vector"], postgresql_using="gin"
-    )
+    op.create_index("ix_kb_chunks_search", "kb_chunks", ["search_vector"], postgresql_using="gin")
 
 
 def downgrade() -> None:
