@@ -61,7 +61,7 @@ export default function TicketPage() {
         }
         actions={
           ticket.conversationId && (
-            <Link href={`/stores/${store.id}/inbox?c=${ticket.conversationId}`} className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700">
+            <Link href={`/stores/${store.id}/inbox?c=${ticket.conversationId}`} className="inline-flex items-center gap-1.5 rounded-md bg-brand-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-brand-700">
               <MessageSquare className="size-4" /> Open conversation
             </Link>
           )
@@ -70,7 +70,7 @@ export default function TicketPage() {
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {s && (
-            <Card title={<span className="flex items-center gap-1.5"><Sparkles className="size-4 text-indigo-500" /> AI handover summary</span>}>
+            <Card title={<span className="flex items-center gap-1.5"><Sparkles className="size-4 text-brand-500" /> AI handover summary</span>}>
               <dl className="grid gap-3 text-sm sm:grid-cols-2">
                 <div className="sm:col-span-2"><dt className="text-xs font-medium text-slate-500">Issue</dt><dd className="mt-0.5 text-slate-800">{s.issue}</dd></div>
                 <div className="sm:col-span-2"><dt className="text-xs font-medium text-slate-500">Already tried</dt><dd className="mt-0.5 text-slate-800">{s.attempted}</dd></div>

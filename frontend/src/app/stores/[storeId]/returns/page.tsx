@@ -59,7 +59,7 @@ export default function ReturnsPage() {
                 </Td>
                 <Td>
                   {r.conversationId && (
-                    <Link href={`/stores/${store.id}/inbox?c=${r.conversationId}`} className="inline-flex items-center gap-1 text-indigo-600 hover:underline">
+                    <Link href={`/stores/${store.id}/inbox?c=${r.conversationId}`} className="inline-flex items-center gap-1 text-brand-600 hover:underline">
                       <MessageSquare className="size-4" /> Chat
                     </Link>
                   )}

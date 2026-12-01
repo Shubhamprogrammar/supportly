@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ArrowLeft,
   Bot,
   CheckCircle2,
   Hand,
@@ -121,11 +122,11 @@ export default function InboxPage() {
   }, [base]);
 
   return (
-    <div className="flex h-screen">
-      <section className="flex w-80 shrink-0 flex-col border-r border-slate-200 bg-white">
+    <div className="flex h-[calc(100dvh-53px)] md:h-screen">
+      <section className={cn("w-full shrink-0 flex-col border-r border-slate-900/[0.07] bg-white md:flex md:w-80", selected ? "hidden" : "flex")}>
         <div className="space-y-3 border-b border-slate-100 p-3">
           <div className="flex items-center justify-between">
-            <h1 className="text-base font-semibold">Inbox</h1>
+            <h1 className="text-lg font-semibold tracking-tight">Inbox</h1>
             <button onClick={() => void list.reload()} className="rounded p-1 text-slate-400 hover:bg-slate-100" title="Refresh">
               <RefreshCw className={cn("size-4", list.loading && "animate-spin")} />
             </button>
@@ -161,7 +162,7 @@ export default function InboxPage() {
                 <li key={c.id}>
                   <button
                     onClick={() => setSelected(c.id)}
-                    className={cn("w-full px-3 py-3 text-left hover:bg-slate-50", selected === c.id && "bg-indigo-50/60")}
+                    className={cn("relative w-full px-4 py-3 text-left transition-colors hover:bg-slate-50", selected === c.id && "bg-brand-50/70 before:absolute before:inset-y-0 before:left-0 before:w-[3px] before:bg-brand-600")}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate text-sm font-medium text-slate-900">{c.customer?.name ?? c.customer?.email ?? "Visitor"}</span>
@@ -182,9 +183,9 @@ export default function InboxPage() {
         </div>
       </section>
       {selected ? (
-        <Thread key={selected} id={selected} socket={socket} onChanged={() => void list.reload()} />
+        <Thread key={selected} id={selected} socket={socket} onChanged={() => void list.reload()} onBack={() => setSelected(null)} />
       ) : (
-        <div className="flex flex-1 items-center justify-center">
+        <div className="hidden flex-1 items-center justify-center md:flex">
           <Empty icon={<MessageSquareText className="size-10" />} title="Select a conversation">
             Read what the AI said, take over when a shopper needs a person, and hand the chat back when you&apos;re done.
           </Empty>
@@ -194,7 +195,7 @@ export default function InboxPage() {
   );
 }
 
-function Thread({ id, socket, onChanged }: { id: string; socket: Socket | null; onChanged: () => void }) {
+function Thread({ id, socket, onChanged, onBack }: { id: string; socket: Socket | null; onChanged: () => void; onBack: () => void }) {
   const { store } = useStore();
   const { user } = useSession();
   const base = `/stores/${store.id}`;
@@ -282,7 +283,10 @@ function Thread({ id, socket, onChanged }: { id: string; socket: Socket | null; 
   return (
     <>
       <section className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white px-5 py-3">
+        <header className="flex flex-wrap items-center gap-3 border-b border-slate-900/[0.07] bg-white px-4 py-3 md:px-5">
+          <button onClick={onBack} className="-ml-1 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 md:hidden" aria-label="Back to conversations">
+            <ArrowLeft className="size-4" />
+          </button>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-semibold">{conversation.subject ?? "Conversation"}</p>
             <p className="text-xs text-slate-500">
@@ -377,7 +381,7 @@ function InboxMessage({ message: m }: { message: Message }) {
         <div
           className={cn(
             "chat-text rounded-2xl px-3.5 py-2 text-sm",
-            customer ? "rounded-tl-sm bg-white ring-1 ring-slate-200" : m.role === "ai" ? "rounded-tr-sm bg-indigo-50 text-slate-900 ring-1 ring-indigo-100" : "rounded-tr-sm bg-indigo-600 text-white",
+            customer ? "rounded-tl-sm bg-white ring-1 ring-slate-200" : m.role === "ai" ? "rounded-tr-sm bg-brand-50 text-slate-900 ring-1 ring-brand-100" : "rounded-tr-sm bg-brand-600 text-white",
           )}
         >
           {m.content}
@@ -420,14 +424,14 @@ function CustomerPanel({
           {customer.verified ? <Badge color="green"><ShieldCheck className="mr-0.5 size-3" />Verified</Badge> : <Badge>Not verified</Badge>}
           {memberName && <Badge color="blue">Agent: {memberName}</Badge>}
         </div>
-        <Link href={`${base}/customers/${customer.id}`} className="mt-2 inline-block text-xs font-medium text-indigo-600">Customer profile →</Link>
+        <Link href={`${base}/customers/${customer.id}`} className="mt-2 inline-block text-xs font-medium text-brand-600">Customer profile →</Link>
       </div>
 
       <div className="border-b border-slate-100 p-4">
         <div className="mb-2 flex items-center justify-between">
           <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"><Sparkles className="size-3.5" /> AI summary</p>
           <button
-            className="text-xs text-indigo-600 disabled:text-slate-400"
+            className="text-xs text-brand-600 disabled:text-slate-400"
             disabled={refresh.busy}
             onClick={async () => {
               const s = await refresh.run(() => api<Conversation["aiSummary"]>(`${base}/conversations/${conversation.id}/summary`, { method: "POST" }));
@@ -457,7 +461,7 @@ function CustomerPanel({
       {ticket && (
         <div className="border-b border-slate-100 p-4">
           <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">Ticket</p>
-          <Link href={`${base}/tickets/${ticket.id}`} className="text-sm font-medium text-indigo-600">#{ticket.number} {ticket.subject}</Link>
+          <Link href={`${base}/tickets/${ticket.id}`} className="text-sm font-medium text-brand-600">#{ticket.number} {ticket.subject}</Link>
           <div className="mt-1.5 flex gap-1.5"><StatusBadge status={ticket.status} /><StatusBadge status={ticket.priority} /></div>
         </div>
       )}
@@ -472,7 +476,7 @@ function CustomerPanel({
           <ul className="space-y-2">
             {detail.data.orders.slice(0, 6).map((o) => (
               <li key={o.id} className="flex items-center justify-between gap-2 text-xs">
-                <Link href={`${base}/orders?q=${o.orderNumber}`} className="font-medium text-slate-800 hover:text-indigo-600">#{o.orderNumber}</Link>
+                <Link href={`${base}/orders?q=${o.orderNumber}`} className="font-medium text-slate-800 hover:text-brand-600">#{o.orderNumber}</Link>
                 <span className="text-slate-500">{money(o.total, o.currency)}</span>
                 <StatusBadge status={o.status} />
               </li>

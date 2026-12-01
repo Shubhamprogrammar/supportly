@@ -46,7 +46,7 @@ export function UsageBar({ used, limit }: { used: number; limit: number }) {
         <span>{pct}%</span>
       </div>
       <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100">
-        <div className={`h-full rounded-full ${pct >= 90 ? "bg-red-500" : pct >= 70 ? "bg-amber-500" : "bg-indigo-600"}`} style={{ width: `${pct}%` }} />
+        <div className={`h-full rounded-full ${pct >= 90 ? "bg-red-500" : pct >= 70 ? "bg-amber-500" : "bg-brand-600"}`} style={{ width: `${pct}%` }} />
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, MessageCircle } from "lucide-react";
+import { BarChart3, Clock, Headset, Mic, MessageCircle, MessagesSquare, PanelsTopLeft, RotateCcw, Sparkles, Star, Timer } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { useStore } from "@/components/session";
@@ -29,8 +29,14 @@ function DailyChart({ days }: { days: Analytics["daily"] }) {
   return (
     <div>
       <svg viewBox={`0 0 ${w} ${h + 20}`} className="h-48 w-full" role="img" aria-label="Conversations per day">
+        <defs>
+          <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#7c5cf6" />
+            <stop offset="1" stopColor="#bcb1ff" />
+          </linearGradient>
+        </defs>
         {[0.5, 1].map((t) => (
-          <line key={t} x1={0} x2={w} y1={h - h * t} y2={h - h * t} stroke="#e2e8f0" strokeDasharray="3 3" />
+          <line key={t} x1={0} x2={w} y1={h - h * t} y2={h - h * t} stroke="#eef2f6" strokeDasharray="4 4" />
         ))}
         {days.map((d, i) => {
           const total = (d.conversations / max) * h;
@@ -40,8 +46,8 @@ function DailyChart({ days }: { days: Analytics["daily"] }) {
           return (
             <g key={d.day}>
               <title>{`${d.day}: ${d.conversations} conversations, ${d.handed_off} handed off`}</title>
-              <rect x={x} y={h - total} width={bw} height={total} rx={2} fill="#818cf8" />
-              <rect x={x} y={h - handed} width={bw} height={handed} rx={2} fill="#f59e0b" />
+              <rect x={x} y={h - total} width={bw} height={total} rx={2} fill="url(#bar)" />
+              <rect x={x} y={h - handed} width={bw} height={handed} rx={2} fill="#fbbf24" />
             </g>
           );
         })}
@@ -53,8 +59,8 @@ function DailyChart({ days }: { days: Analytics["daily"] }) {
         )}
       </svg>
       <div className="mt-2 flex gap-4 text-xs text-slate-500">
-        <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-indigo-400" /> Conversations</span>
-        <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-amber-500" /> Handed to a person</span>
+        <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-brand-500" /> Conversations</span>
+        <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-amber-400" /> Handed to a person</span>
       </div>
     </div>
   );
@@ -70,7 +76,7 @@ function HoursChart({ hours }: { hours: Analytics["busiestHours"] }) {
           const n = byHour.get(hour) ?? 0;
           return (
             <div key={hour} className="flex-1" title={`${hour}:00 · ${n} messages`}>
-              <div className="w-full rounded-t-sm bg-indigo-400" style={{ height: `${(n / max) * 100}%`, minHeight: n ? 2 : 0 }} />
+              <div className="w-full rounded-t-sm bg-gradient-to-t from-brand-300 to-brand-500" style={{ height: `${(n / max) * 100}%`, minHeight: n ? 2 : 0 }} />
             </div>
           );
         })}
@@ -124,25 +130,36 @@ export default function OverviewPage() {
       ) : (
         <div className="space-y-6">
           {t.conversations === 0 && (
-            <Card>
-              <Empty icon={<MessageCircle className="size-10" />} title="No conversations yet">
-                Install the chat widget on your website, or try the assistant yourself from{" "}
-                <Link className="text-indigo-600" href={`/stores/${store.id}/assistant`}>AI settings</Link> (test chats are not counted here).
-                <div className="mt-4">
-                  <ButtonLink href={`/stores/${store.id}/widget`}>Install the widget</ButtonLink>
-                </div>
-              </Empty>
-            </Card>
+            <div className="relative flex flex-col gap-4 overflow-hidden rounded-2xl bg-gradient-to-br from-brand-600 to-violet-600 p-5 text-white shadow-brand sm:flex-row sm:items-center sm:p-6">
+              <div className="dot-grid pointer-events-none absolute inset-0 opacity-25 invert" aria-hidden />
+              <span className="relative flex size-11 shrink-0 items-center justify-center rounded-xl bg-white/15 ring-1 ring-inset ring-white/20">
+                <MessageCircle className="size-5" />
+              </span>
+              <div className="relative min-w-0 flex-1">
+                <p className="font-semibold">No conversations yet</p>
+                <p className="mt-0.5 text-sm text-brand-100">
+                  Install the chat widget on your website, or try the assistant yourself from{" "}
+                  <Link className="font-medium text-white underline decoration-white/40 underline-offset-2 hover:decoration-white" href={`/stores/${store.id}/assistant`}>AI settings</Link>{" "}
+                  (test chats are not counted here).
+                </p>
+              </div>
+              <Link
+                href={`/stores/${store.id}/widget`}
+                className="relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-sm font-semibold text-brand-700 shadow-sm transition-colors hover:bg-brand-50"
+              >
+                <PanelsTopLeft className="size-4" /> Install the widget
+              </Link>
+            </div>
           )}
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            <Stat label="Conversations" value={compact(t.conversations)} hint={`${compact(t.messages)} messages`} />
-            <Stat label="Solved by AI" value={percent(t.aiResolutionRate)} hint={`${t.resolvedByAi} without a person`} />
-            <Stat label="Handoff rate" value={percent(t.handoffRate)} hint={`${t.handedOff} handed to your team`} />
-            <Stat label="Customer rating" value={t.csatAverage ? `${t.csatAverage.toFixed(1)} / 5` : "—"} hint={`${t.csatResponses} ratings`} />
-            <Stat label="First reply by a person" value={duration(t.avgFirstResponseSeconds)} hint="After handoff, on average" />
-            <Stat label="Time to resolve" value={duration(t.avgResolutionSeconds)} hint="Closed conversations" />
-            <Stat label="Returns started by AI" value={t.returnsByAi} hint={`${t.returnsCreated} returns in total`} />
-            <Stat label="Voice conversations" value={t.voiceConversations} hint={`${compact(t.inputTokens + t.outputTokens)} AI tokens used`} />
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <Stat icon={<MessagesSquare />} label="Conversations" value={compact(t.conversations)} hint={`${compact(t.messages)} messages`} />
+            <Stat icon={<Sparkles />} label="Solved by AI" value={percent(t.aiResolutionRate)} hint={`${t.resolvedByAi} without a person`} />
+            <Stat icon={<Headset />} label="Handoff rate" value={percent(t.handoffRate)} hint={`${t.handedOff} handed to your team`} />
+            <Stat icon={<Star />} label="Customer rating" value={t.csatAverage ? `${t.csatAverage.toFixed(1)} / 5` : "—"} hint={`${t.csatResponses} ratings`} />
+            <Stat icon={<Clock />} label="First reply by a person" value={duration(t.avgFirstResponseSeconds)} hint="After handoff, on average" />
+            <Stat icon={<Timer />} label="Time to resolve" value={duration(t.avgResolutionSeconds)} hint="Closed conversations" />
+            <Stat icon={<RotateCcw />} label="Returns started by AI" value={t.returnsByAi} hint={`${t.returnsCreated} returns in total`} />
+            <Stat icon={<Mic />} label="Voice conversations" value={t.voiceConversations} hint={`${compact(t.inputTokens + t.outputTokens)} AI tokens used`} />
           </div>
 
           <div className="grid gap-6 lg:grid-cols-3">
@@ -153,7 +170,7 @@ export default function OverviewPage() {
               <UsageBar used={data.usage.conversationsThisMonth} limit={data.usage.limit} />
               {t.openWithTeam > 0 && (
                 <p className="mt-4 text-sm text-slate-600">
-                  <Link href={`/stores/${store.id}/inbox`} className="font-medium text-indigo-600">{t.openWithTeam} conversations</Link> are waiting for your team.
+                  <Link href={`/stores/${store.id}/inbox`} className="font-medium text-brand-600">{t.openWithTeam} conversations</Link> are waiting for your team.
                 </p>
               )}
             </Card>

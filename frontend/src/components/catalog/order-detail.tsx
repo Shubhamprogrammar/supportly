@@ -96,7 +96,7 @@ function OrderDetail({ storeId, order, onClose, onChanged }: Props & { order: Or
             Shipped {date(current.fulfillment.shippedAt)} · Delivered {date(current.fulfillment.deliveredAt)}
           </p>
           {current.fulfillment.trackingUrl && (
-            <a className="text-indigo-600 hover:underline" href={current.fulfillment.trackingUrl} target="_blank" rel="noreferrer">
+            <a className="text-brand-600 hover:underline" href={current.fulfillment.trackingUrl} target="_blank" rel="noreferrer">
               Track parcel
             </a>
           )}

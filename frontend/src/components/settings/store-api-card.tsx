@@ -39,7 +39,7 @@ export function StoreApiCard({ storeId, owner }: { storeId: string; owner: boole
 
   return (
     <Card
-      title={<span className="flex items-center gap-2"><Code2 className="size-4 text-indigo-600" /> Custom website</span>}
+      title={<span className="flex items-center gap-2"><Code2 className="size-4 text-brand-600" /> Custom website</span>}
       description="Your own website's server reads your catalogue and places orders through the Store API, so the assistant knows about every order the moment it's placed."
     >
       <ErrorNote error={error ?? action.error} className="mb-4" />

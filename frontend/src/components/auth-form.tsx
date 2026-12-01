@@ -27,9 +27,9 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   }
 
   return (
-    <form onSubmit={submit} className="space-y-4">
+    <form onSubmit={submit} className="space-y-5">
       <div>
-        <h1 className="text-lg font-semibold">{mode === "login" ? "Sign in" : "Create your account"}</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-900">{mode === "login" ? "Sign in" : "Create your account"}</h1>
         <p className="mt-1 text-sm text-slate-500">{mode === "login" ? "Welcome back." : "Set up AI support for your store in minutes."}</p>
       </div>
       {mode === "register" && (
@@ -51,14 +51,14 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
         />
       </Field>
       <ErrorNote error={error} />
-      <Button type="submit" busy={busy} className="w-full">
+      <Button type="submit" busy={busy} className="w-full py-2.5">
         {mode === "login" ? "Sign in" : "Create account"}
       </Button>
       <p className="text-center text-sm text-slate-500">
         {mode === "login" ? (
-          <>No account? <Link className="font-medium text-indigo-600" href="/register">Sign up</Link></>
+          <>No account? <Link className="font-medium text-brand-600" href="/register">Sign up</Link></>
         ) : (
-          <>Already have one? <Link className="font-medium text-indigo-600" href="/login">Sign in</Link></>
+          <>Already have one? <Link className="font-medium text-brand-600" href="/login">Sign in</Link></>
         )}
       </p>
     </form>

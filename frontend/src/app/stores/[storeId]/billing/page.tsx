@@ -47,16 +47,16 @@ export default function BillingPage() {
             {data.plans.map((p) => {
               const current = p.id === data.plan;
               return (
-                <div key={p.id} className={cn("flex flex-col rounded-lg bg-white p-5 shadow-sm ring-1", current ? "ring-2 ring-indigo-600" : "ring-slate-200")}>
+                <div key={p.id} className={cn("flex flex-col rounded-lg bg-white p-5 shadow-sm ring-1", current ? "ring-2 ring-brand-600" : "ring-slate-200")}>
                   <h3 className="font-semibold">{p.label}</h3>
                   <p className="mt-2 text-3xl font-semibold tracking-tight">
                     ${p.priceMonthly}
                     <span className="text-sm font-normal text-slate-500">/month</span>
                   </p>
                   <ul className="mt-4 flex-1 space-y-2 text-sm text-slate-600">
-                    <li className="flex gap-2"><Check className="size-4 text-indigo-600" /> {p.conversations.toLocaleString()} AI conversations / month</li>
-                    <li className="flex gap-2"><Check className="size-4 text-indigo-600" /> {p.seats} team seats</li>
-                    <li className="flex gap-2"><Check className="size-4 text-indigo-600" /> Knowledge base, voice, handoff</li>
+                    <li className="flex gap-2"><Check className="size-4 text-brand-600" /> {p.conversations.toLocaleString()} AI conversations / month</li>
+                    <li className="flex gap-2"><Check className="size-4 text-brand-600" /> {p.seats} team seats</li>
+                    <li className="flex gap-2"><Check className="size-4 text-brand-600" /> Knowledge base, voice, handoff</li>
                   </ul>
                   <Button className="mt-5" variant={current ? "secondary" : "primary"} disabled={current || !owner} busy={busy} onClick={() => choose(p.id)}>
                     {current ? "Current plan" : `Switch to ${p.label}`}
